@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, timeLyrics, type Analysis } from "./analyze.js";
+import { planRelease, MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { createReadStream, existsSync } from "node:fs";
@@ -101,6 +102,40 @@ app.get("/songs/:id/audio", async (c) => {
   const type = song.file.endsWith(".wav") ? "audio/wav" : song.file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
   return new Response(Readable.toWeb(createReadStream(song.file)) as ReadableStream, { headers: { "content-type": type } });
 });
+app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES }));
+
+// POST /plan  { songId? | artist+title, genre?, lyrics?, markets: MarketCode[], templates?, postsPerMarket? }
+//   -> { planId, song, markets: MarketPlan[], errors }
+app.post("/plan", async (c) => {
+  const body = (await c.req.json()) as Partial<PlanRequest> & { songId?: string };
+  const song = body.songId ? await loadSong(body.songId) : null;
+  if (body.songId && !song) return c.json({ error: "song not found" }, 404);
+  const artist = body.artist ?? song?.artist;
+  const title = body.title ?? song?.title;
+  const lyrics = body.lyrics ?? (song?.lyrics.length ? song.lyrics.map((l) => l.text).join("\n") : undefined);
+  const markets = (body.markets ?? []).filter((m): m is MarketCode => m in MARKETS);
+  if (!artist || !title) return c.json({ error: "artist and title are required (or a songId that has them)" }, 400);
+  if (!markets.length || markets.length > 10) return c.json({ error: `markets: 1-10 of ${Object.keys(MARKETS).join(", ")}` }, 400);
+  try {
+    const result = await planRelease({ artist, title, genre: body.genre, lyrics, markets, templates: body.templates, postsPerMarket: body.postsPerMarket });
+    if (!result.markets.length) return c.json({ error: "planning failed", details: result.errors }, 502);
+    const planId = randomUUID();
+    const plan = { planId, songId: body.songId, song: { artist, title }, createdAt: new Date().toISOString(), ...result };
+    await writeFile(join(UPLOADS, `plan-${planId}.json`), JSON.stringify(plan));
+    return c.json(plan);
+  } catch (err) {
+    if (err instanceof Anthropic.APIError) return c.json({ error: `Claude API error ${err.status}` }, 502);
+    return c.json({ error: (err as Error).message }, 500);
+  }
+});
+
+app.get("/plan/:id", async (c) => {
+  const id = c.req.param("id");
+  const f = join(UPLOADS, `plan-${id}.json`);
+  if (!/^[a-f0-9-]{36}$/.test(id) || !existsSync(f)) return c.json({ error: "plan not found" }, 404);
+  return c.json(JSON.parse(await readFile(f, "utf8")));
+});
+
 app.post("/pack", (c) => c.json({ error: "not implemented yet" }, 501));
 app.post("/render", (c) => c.json({ error: "not implemented yet" }, 501));
 

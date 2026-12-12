@@ -10,6 +10,9 @@ Base URL: `http://localhost:8787` (dashboard reads `VITE_API_URL`). JSON in, JSO
 | GET | `/songs/:id` | — | `Song` | ✅ |
 | PATCH | `/songs/:id` | `{ hook?: { start, end }, lyrics?: string }` — hook handles moved / lyrics edited; re-times lyrics | `Song` | ✅ |
 | GET | `/songs/:id/audio` | — | the audio file (for the waveform player) | ✅ |
+| GET | `/markets` | — | `{ markets: {RO, ES, LATAM, BR, TR, PL, DE, FR, IT, US}, templates }` | ✅ |
+| POST | `/plan` | `{ songId? \| artist+title, genre?, lyrics?, markets: string[], templates?, postsPerMarket? (7) }` | `Plan` (below) — one Claude call per market, in parallel (~12 s for 3) | ✅ |
+| GET | `/plan/:id` | — | `Plan` | ✅ |
 | POST | `/pack` | `{ songId, templates: string[], hooksPerTemplate: 3 }` | `{ packId, videos: [{ id, template, hook, status }] }` | ⏳ |
 | GET | `/pack/:packId` | — | same as above, `status: queued|rendering|ready`, `url` when ready | ⏳ |
 | POST | `/render` | `{ videoId, hook }` (swap hook) | `{ videoId, version, status }` | ⏳ |
@@ -33,3 +36,24 @@ Every video carries `label: "ai_assisted" | "human_filmed" | "mixed"`.
 
 Analysis runs locally (ffmpeg decode + energy-based tempo/beat tracking), ~0.1 s for a 90 s song.
 Lyric timing is an even spread, not speech recognition — the studio lets the user nudge lines.
+
+## Plan (multi-market release week)
+
+```ts
+{
+  planId: string; songId?: string; song: { artist, title }; createdAt: string;
+  markets: {
+    market: "RO" | "ES" | ...; name: string; language: string; tz: string;
+    localNote: string;                 // what was adapted for this audience (English)
+    posts: {                           // sorted by day, then time
+      day: number;                     // -3..6, 0 = release day
+      time: string;                    // local HH:MM
+      template: "pov_text" | "reply_to_fan" | "green_screen" | "lyric_react";
+      hook: string; caption: string;   // in the market language
+      angle: "relatable" | "curiosity" | "lyric_spotlight" | "challenge" | "story";
+      goal: string;                    // what the post does in the week (English)
+    }[];
+  }[];
+  errors: { market, error }[];         // markets that failed (others still returned)
+}
+```
