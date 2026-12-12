@@ -211,9 +211,9 @@ app.post("/analyze-link", async (c) => {
 });
 
 app.get("/songs", async (c) => {
-  const rows = await db()`select id, title, artist, analysis->'durationSec' as duration, analysis->'bpm' as bpm, created_at
+  const rows = await db()`select id, title, artist, analysis->'durationSec' as duration, analysis->'bpm' as bpm, (analysis ? 'video') as has_video, created_at
     from songs where owner_id = ${c.get("user").sub} order by created_at desc limit 100`;
-  return c.json({ songs: rows.map((r) => ({ songId: r.id, title: r.title, artist: r.artist, durationSec: r.duration, bpm: r.bpm, createdAt: r.created_at })) });
+  return c.json({ songs: rows.map((r) => ({ songId: r.id, title: r.title, artist: r.artist, durationSec: r.duration, bpm: r.bpm, hasVideo: !!r.has_video, createdAt: r.created_at })) });
 });
 
 app.get("/songs/:id", async (c) => {
