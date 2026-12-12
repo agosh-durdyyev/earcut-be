@@ -6,7 +6,9 @@ import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
 import { db, migrate, upsertUser } from "./db.js";
-import { planRelease, MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
+import { createPlan, getPlan, listPlans, updatePlan, UserError } from "./store.js";
+import { agentRoutes } from "./agent.js";
+import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
@@ -148,45 +150,39 @@ app.get("/songs/:id/audio", async (c) => {
 });
 app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES }));
 
-// POST /plan  { songId? | artist+title, genre?, lyrics?, markets: MarketCode[], templates?, postsPerMarket? }
-//   -> { planId, song, markets: MarketPlan[], errors }
+// POST /plan  { songId? | artist+title, genre?, markets: MarketCode[], templates?, postsPerMarket?, releaseDate? }
 app.post("/plan", async (c) => {
-  const body = (await c.req.json()) as Partial<PlanRequest> & { songId?: string };
-  const song = body.songId ? await loadSong(body.songId, c.get("user")) : null;
-  if (body.songId && !song) return c.json({ error: "song not found" }, 404);
-  const artist = body.artist ?? song?.artist;
-  const title = body.title ?? song?.title;
-  const lyrics = body.lyrics ?? (song?.lyrics.length ? song.lyrics.map((l) => l.text).join("\n") : undefined);
-  const markets = (body.markets ?? []).filter((m): m is MarketCode => m in MARKETS);
-  if (!artist || !title) return c.json({ error: "artist and title are required (or a songId that has them)" }, 400);
-  if (!markets.length || markets.length > 10) return c.json({ error: `markets: 1-10 of ${Object.keys(MARKETS).join(", ")}` }, 400);
+  const body = (await c.req.json()) as Partial<PlanRequest> & { songId?: string; releaseDate?: string };
   try {
-    const result = await planRelease({ artist, title, genre: body.genre, lyrics, markets, templates: body.templates, postsPerMarket: body.postsPerMarket });
-    if (!result.markets.length) return c.json({ error: "planning failed", details: result.errors }, 502);
-    const planId = randomUUID();
-    const [row] = await db()`insert into plans (id, owner_id, song_id, artist, title, data)
-      values (${planId}, ${c.get("user").sub}, ${song?.songId ?? null}, ${artist}, ${title}, ${db().json(result as never)})
-      returning created_at`;
-    return c.json({ planId, songId: song?.songId, song: { artist, title }, createdAt: row.created_at, ...result });
+    return c.json(await createPlan(c.get("user").sub, { ...body, markets: (body.markets ?? []) as MarketCode[] }));
   } catch (err) {
+    if (err instanceof UserError) return c.json({ error: err.message }, err.message.includes("not found") ? 404 : 400);
     if (err instanceof Anthropic.APIError) return c.json({ error: `Claude API error ${err.status}` }, 502);
     return c.json({ error: (err as Error).message }, 500);
   }
 });
 
-app.get("/plans", async (c) => {
-  const rows = await db()`select id, song_id, artist, title, jsonb_array_length(data->'markets') as markets, created_at
-    from plans where owner_id = ${c.get("user").sub} order by created_at desc limit 100`;
-  return c.json({ plans: rows.map((r) => ({ planId: r.id, songId: r.song_id, song: { artist: r.artist, title: r.title }, marketCount: r.markets, createdAt: r.created_at })) });
-});
+app.get("/plans", async (c) => c.json({ plans: await listPlans(c.get("user").sub) }));
 
 app.get("/plan/:id", async (c) => {
-  const id = c.req.param("id");
-  if (!isId(id)) return c.json({ error: "plan not found" }, 404);
-  const [r] = await db()`select * from plans where id = ${id} and owner_id = ${c.get("user").sub}`;
-  if (!r) return c.json({ error: "plan not found" }, 404);
-  return c.json({ planId: r.id, songId: r.song_id ?? undefined, song: { artist: r.artist, title: r.title }, createdAt: r.created_at, ...r.data });
+  const plan = await getPlan(c.get("user").sub, c.req.param("id"));
+  return plan ? c.json(plan) : c.json({ error: "plan not found" }, 404);
 });
+
+// PATCH /plan/:id  { releaseDate?: "YYYY-MM-DD" | null }
+// PATCH /plan/:id/posts  { market, index, day?, time?, hook?, caption?, status? }
+app.patch("/plan/:id", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { releaseDate?: string | null };
+  try { return c.json(await updatePlan(c.get("user").sub, c.req.param("id"), { releaseDate: body.releaseDate })); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+});
+app.patch("/plan/:id/posts", async (c) => {
+  const { market, index, ...patch } = (await c.req.json().catch(() => ({}))) as { market: string; index: number } & Record<string, unknown>;
+  try { return c.json(await updatePlan(c.get("user").sub, c.req.param("id"), { post: { market, index: Number(index), patch } })); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+});
+
+app.route("/agent", agentRoutes);
 
 app.post("/pack", (c) => c.json({ error: "not implemented yet" }, 501));
 app.post("/render", (c) => c.json({ error: "not implemented yet" }, 501));

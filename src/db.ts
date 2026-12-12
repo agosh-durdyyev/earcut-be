@@ -86,6 +86,17 @@ export async function migrate() {
       expires_at timestamptz not null default now() + interval '14 days',
       created_at timestamptz not null default now()
     )`;
+  await sql`
+    create table if not exists chats (
+      id uuid primary key,
+      owner_id text not null references users(id) on delete cascade,
+      title text not null,
+      messages jsonb not null default '[]',   -- Claude API messages, append-only (thinking blocks kept as returned)
+      ui jsonb not null default '[]',         -- what the chat panel renders: user / assistant text and tool cards
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    )`;
+  await sql`create index if not exists chats_owner on chats(owner_id, updated_at desc)`;
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
   await sql`create index if not exists videos_owner on videos(owner_id, created_at desc)`;
