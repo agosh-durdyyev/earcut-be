@@ -1,0 +1,98 @@
+import postgres from "postgres";
+import type { User } from "./auth.js";
+
+// One Postgres for everything. Media files stay on the Railway volume (uploads/); rows point at them.
+const url = process.env.DATABASE_URL;
+export const sql = url
+  ? postgres(url, { max: 5, idle_timeout: 30, ssl: url.includes("railway.internal") || url.includes("localhost") ? false : "prefer" })
+  : null;
+
+export function db() {
+  if (!sql) throw new Error("DATABASE_URL is not set");
+  return sql;
+}
+
+// Idempotent schema; runs on every boot. jsonb keeps the evolving shapes (analysis, plans, specs) flexible.
+export async function migrate() {
+  if (!sql) return console.warn("DATABASE_URL not set; running without a database");
+  await sql`
+    create table if not exists users (
+      id text primary key,               -- Google "sub"
+      email text not null,
+      name text,
+      picture text,
+      created_at timestamptz not null default now(),
+      last_login_at timestamptz not null default now()
+    )`;
+  await sql`
+    create table if not exists songs (
+      id uuid primary key,
+      owner_id text references users(id) on delete cascade,
+      title text,
+      artist text,
+      file text not null,                -- path on the volume
+      analysis jsonb not null,           -- durationSec, bpm, beats, bars, hook, lyrics, peaks
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    )`;
+  await sql`
+    create table if not exists plans (
+      id uuid primary key,
+      owner_id text references users(id) on delete cascade,
+      song_id uuid references songs(id) on delete set null,
+      artist text not null,
+      title text not null,
+      data jsonb not null,               -- markets[], errors[]
+      created_at timestamptz not null default now()
+    )`;
+  await sql`
+    create table if not exists brand_kits (
+      id uuid primary key,
+      owner_id text not null references users(id) on delete cascade,
+      artist text not null,
+      source_url text,
+      style jsonb not null default '{}',
+      voice jsonb not null default '{}',
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    )`;
+  await sql`
+    create table if not exists videos (
+      id uuid primary key,
+      owner_id text not null references users(id) on delete cascade,
+      song_id uuid references songs(id) on delete cascade,
+      pack_id uuid,
+      template text not null,
+      current_version int not null default 1,
+      status text not null default 'draft',   -- draft | rendering | ready | failed
+      url text,
+      label text not null default 'ai_assisted',
+      created_at timestamptz not null default now()
+    )`;
+  await sql`
+    create table if not exists video_versions (
+      video_id uuid not null references videos(id) on delete cascade,
+      version int not null,
+      spec jsonb not null,               -- VideoSpec
+      created_at timestamptz not null default now(),
+      primary key (video_id, version)
+    )`;
+  await sql`
+    create table if not exists approvals (
+      token text primary key,            -- random 128-bit, bearer secret
+      owner_id text not null references users(id) on delete cascade,
+      pack_id uuid not null,
+      decisions jsonb not null default '[]',
+      expires_at timestamptz not null default now() + interval '14 days',
+      created_at timestamptz not null default now()
+    )`;
+  await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
+  await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
+  await sql`create index if not exists videos_owner on videos(owner_id, created_at desc)`;
+}
+
+export async function upsertUser(u: User) {
+  await db()`
+    insert into users (id, email, name, picture) values (${u.sub}, ${u.email}, ${u.name ?? null}, ${u.picture ?? null})
+    on conflict (id) do update set email = excluded.email, name = excluded.name, picture = excluded.picture, last_login_at = now()`;
+}

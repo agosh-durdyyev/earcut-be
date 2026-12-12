@@ -1,6 +1,6 @@
 import { OAuth2Client } from "google-auth-library";
 import { sign, verify } from "hono/jwt";
-import type { Context, Next } from "hono";
+import type { Context } from "hono";
 
 // Google Sign-In: the browser gets an ID token from Google Identity Services,
 // we verify it here (signature, audience = our client ID, expiry) and issue our own session JWT.
@@ -35,12 +35,4 @@ export async function currentUser(c: Context): Promise<User | null> {
   } catch {
     return null;
   }
-}
-
-// Not applied to existing routes yet, so the demo keeps working while sign-in is set up.
-export async function requireUser(c: Context, next: Next) {
-  const user = await currentUser(c);
-  if (!user) return c.json({ error: "sign in required" }, 401);
-  c.set("user" as never, user as never);
-  await next();
 }
