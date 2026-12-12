@@ -5,7 +5,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
-import { acceptOffer, closeOffer, createOffer, listOffers } from "./offers.js";
+import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists } from "./offers.js";
+import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, setPlanDeal, updatePlan, UserError } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
@@ -497,17 +498,31 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
-// Offers board: brands post, artists accept onto a plan.
+// Marketplace: brands post offers (or bid to premium artists), artists apply, brands approve; invoices as PDF.
 app.get("/offers", async (c) => c.json({ offers: await listOffers(c.get("user").sub) }));
+app.get("/artists/premium", async (c) => c.json({ artists: await premiumArtists() }));
 app.post("/offers", async (c) => {
-  try { return c.json({ offerId: await createOffer(c.get("user").sub, (await c.req.json().catch(() => ({}))) as { deal?: unknown; budget?: unknown }) }); }
+  try { return c.json({ offerId: await createOffer(c.get("user").sub, (await c.req.json().catch(() => ({}))) as Record<string, unknown>) }); }
   catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
 });
-app.post("/offers/:id/accept", async (c) => {
-  const { planId } = (await c.req.json().catch(() => ({}))) as { planId?: string };
+app.post("/offers/:id/apply", async (c) => {
+  const { planId, note } = (await c.req.json().catch(() => ({}))) as { planId?: string; note?: string };
   if (!planId || !isId(planId) || !isId(c.req.param("id"))) return c.json({ error: "pick one of your plans" }, 400);
-  try { return c.json(await acceptOffer(c.get("user"), c.req.param("id"), planId)); }
+  try { return c.json({ result: await applyToOffer(c.get("user"), c.req.param("id"), planId, typeof note === "string" ? note : "") }); }
   catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? (err.message.includes("not found") ? 404 : 409) : 500); }
+});
+app.post("/applications/:id/:decision", async (c) => {
+  const decision = c.req.param("decision");
+  if (!isId(c.req.param("id")) || (decision !== "approve" && decision !== "reject")) return c.json({ error: "not found" }, 404);
+  try { await decide(c.get("user").sub, c.req.param("id"), decision === "approve"); return c.json({ ok: true }); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 409 : 500); }
+});
+app.get("/offers/:id/invoice.pdf", async (c) => {
+  if (!isId(c.req.param("id"))) return c.json({ error: "not found" }, 404);
+  const data = await invoiceData(c.get("user").sub, c.req.param("id"));
+  if (!data) return c.json({ error: "invoice not available" }, 404);
+  const pdf = await invoicePdf(data);
+  return new Response(new Uint8Array(pdf), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="earcut-${data.number}.pdf"` } });
 });
 app.delete("/offers/:id", async (c) => (isId(c.req.param("id")) && await closeOffer(c.get("user").sub, c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "offer not found" }, 404));
 
