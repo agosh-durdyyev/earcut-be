@@ -10,6 +10,7 @@ import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } fr
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
+import { tidyTitle } from "./title.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
 import { addClip, deleteClip, listClips, userClipFile } from "./clips.js";
 import { agentRoutes } from "./agent.js";
@@ -154,8 +155,8 @@ app.post("/analyze", async (c) => {
     });
     // fall back to the file's own tags, then the file name
     const tags = await readFileTags(file, audio.name);
-    const title = (typeof form.title === "string" && form.title.trim()) || tags.title || null;
     const artist = (typeof form.artist === "string" && form.artist.trim()) || tags.artist || null;
+    const title = tidyTitle((typeof form.title === "string" && form.title.trim()) || tags.title || null, artist);
     const lyricsFrom = await addLyrics(analysis, { title, artist }, file);
     const source = lyricsFrom ? { lyricsFrom } : null;
     await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
@@ -183,7 +184,7 @@ app.post("/analyze-link", async (c) => {
     try {
       const lyrics = (typeof body.lyrics === "string" && body.lyrics.trim()) || meta.lyrics;
       const analysis = await analyzeSong(file, { lyrics, hookLengthSec: Number(body.hookLength) || undefined });
-      const title = meta.title?.slice(0, 200) || null, artist = meta.artist?.slice(0, 200) || null;
+      const artist = meta.artist?.slice(0, 200) || null, title = tidyTitle(meta.title?.slice(0, 200) || null, artist);
       const found = await addLyrics(analysis, { title, artist }, file);
       const source = { url, platform, artwork: meta.artwork, genre: meta.genre, lyricsFrom: body.lyrics?.trim() ? "user" : meta.lyrics ? "description" : found };
       await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
