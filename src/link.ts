@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -107,7 +107,11 @@ export async function fetchAudio(url: string, dest: string): Promise<SongMeta> {
     const info = JSON.parse(stdout.trim().split("\n").at(-1) || "{}") as Record<string, unknown>;
     const mp3 = (await readdir(dir)).find((f) => f.endsWith(".mp3"));
     if (!mp3) throw new LinkError("The download finished without audio. Upload the file instead.", 502);
-    await rename(join(dir, mp3), dest);
+    // /tmp and the uploads volume are different filesystems on Railway: fall back to copying.
+    await rename(join(dir, mp3), dest).catch(async (err: NodeJS.ErrnoException) => {
+      if (err.code !== "EXDEV") throw err;
+      await copyFile(join(dir, mp3), dest);
+    });
     const str = (k: string) => (typeof info[k] === "string" ? (info[k] as string) : undefined);
     const meta = await cleanMeta({
       title: str("title"), uploader: str("uploader") ?? str("channel"), artist: str("artist") ?? str("creator"), track: str("track"),

@@ -67,7 +67,12 @@ async function search(query: string): Promise<Clip[]> {
   const key = `${provider}:${q}`;
   const [cached] = await db()`select results from footage_cache where query = ${key} and fetched_at > now() - interval '7 days'`;
   if (cached) return cached.results as Clip[];
-  const clips = provider === "pixabay" ? await searchPixabay(q) : await searchPexels(q);
+  const run = provider === "pixabay" ? searchPixabay : searchPexels;
+  // Tag-based search often needs every word to match: fall back to the first two words, then the first.
+  const words = q.split(" ");
+  let clips = await run(q);
+  if (clips.length < 2 && words.length > 2) clips = [...clips, ...(await run(words.slice(0, 2).join(" ")))];
+  if (clips.length < 2 && words.length > 1) clips = [...clips, ...(await run(words[0]))];
   await db()`insert into footage_cache (query, results) values (${key}, ${db().json(clips as never)})
     on conflict (query) do update set results = excluded.results, fetched_at = now()`;
   return clips;

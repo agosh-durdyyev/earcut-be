@@ -56,7 +56,7 @@ function seeded(seed: string) {
   return () => ((h = (h * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[] };
+type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean };
 type PostIn = { template: string; hook: string; caption: string; market?: string };
 
 export function matchesPost(spec: VideoSpec, post: PostIn) {
@@ -105,7 +105,10 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
   const bg = (id: string): Layer => ({ id, type: "background", colors: style.bg, zoom: 1.04 + rnd() * 0.08 });
   const wave: Layer = { id: "wave", type: "waveform", peaks: song.peaks.slice(Math.floor((start / song.durationSec) * song.peaks.length), Math.ceil((end / song.durationSec) * song.peaks.length)) };
   const endcard: Scene = { id: "s3", role: "end", start: endStart, end: len, layers: [bg("s3.bg"), { id: "s3.card", type: "endcard", title: song.title, artist: song.artist, cta: post.caption || "out now" }] };
-  const lyricLayer: Layer = { id: "s2.lyrics", type: "lyrics", lines, position: lines.length ? "bottom" : "center" };
+  // No lyrics: the body still needs words on screen, so the caption plays big in the middle.
+  const lyricLayer: Layer = lines.length
+    ? { id: "s2.lyrics", type: "lyrics", lines, position: "bottom" }
+    : { id: "s2.lyrics", type: "lyrics", position: "center", lines: [{ t: hookEnd, end: endStart, text: post.caption || song.title }] };
 
   let hookLayers: Layer[];
   let bodyLayers: Layer[];
@@ -129,7 +132,9 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
   let footage: FootageCut[] | undefined;
   let credits: VideoSpec["credits"];
   if (direction) {
-    style.look = { vibe: direction.vibe, font: direction.font, lyricStyle: direction.lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, vignette: direction.vignette, aiLabel: direction.aiLabel };
+    // Word-level styles need real word timing; lyrics placed on bars are only line-accurate.
+    const lyricStyle = song.lyricsTiming !== "words" && lines.length ? (direction.lyricStyle === "kinetic" ? "stack" : direction.lyricStyle === "karaoke" ? "wipe" : direction.lyricStyle) : direction.lyricStyle;
+    style.look = { vibe: direction.vibe, font: direction.font, lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, vignette: direction.vignette, aiLabel: direction.aiLabel };
     style.filter = "none";
     style.pulse = direction.pace === "frantic" ? 0.06 : direction.pace === "calm" ? 0.02 : 0.035;
     if (pools.length) {
