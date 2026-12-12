@@ -21,9 +21,7 @@ const STOCK = {
   jade: ["g7LVvkPWALzPxOQbF6OE", "cgSgspJ2msm6clMCkdW9"],
 } as const;
 const marketVoices = {
-  RO: ["ro", STOCK.alicia], ES: ["es", STOCK.alicia], LATAM: ["es", STOCK.jade], BR: ["pt", STOCK.elowen],
-  TR: ["tr", STOCK.darian], PL: ["pl", STOCK.alicia], DE: ["de", STOCK.darian], FR: ["fr", STOCK.alicia],
-  IT: ["it", STOCK.elowen], US: ["en", STOCK.elowen],
+  RO: ["ro", STOCK.alicia], EN: ["en", STOCK.elowen],
 } satisfies Record<MarketCode, [string, readonly string[]]>;
 const allowedVoices: string[] = Object.values(STOCK).flat();
 
