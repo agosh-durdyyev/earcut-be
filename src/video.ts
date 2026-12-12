@@ -209,7 +209,9 @@ export async function videoForPost(owner: string, planId: string, market: string
   }
   const v = await getVideo(owner, existing.id);
   if (!v) return v;
-  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id;
+  // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
+  const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
+  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook;
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
   const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : await build();

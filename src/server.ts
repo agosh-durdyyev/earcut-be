@@ -9,6 +9,7 @@ import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
+import { editSequence, sequencePatch } from "./video-sequence.js";
 import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
 import { editVideoText, videoTextPatch } from "./video-text.js";
@@ -313,6 +314,26 @@ app.patch("/videos/:id/text", async (c) => {
     const spec = editVideoText(video.spec, edits);
     if (spec === video.spec) return c.json(present(video));
     if (!await saveVideoVersion(owner, video.videoId, version, spec)) return c.json({ error: conflict }, 409);
+    const updated = await getVideo(owner, video.videoId);
+    return updated ? c.json(present(updated)) : c.json({ error: "video not found" }, 404);
+  } catch (err) {
+    if (err instanceof UserError) return c.json({ error: err.message }, 400);
+    throw err;
+  }
+});
+// PATCH /videos/:id/sequence { version, hookEnd?, endStart?, cuts?, swap? } -> video (new version)
+app.patch("/videos/:id/sequence", async (c) => {
+  const owner = c.get("user").sub;
+  const video = await getVideo(owner, c.req.param("id"));
+  if (!video) return c.json({ error: "video not found" }, 404);
+  const patch = sequencePatch.safeParse(await c.req.json().catch(() => null));
+  if (!patch.success) return c.json({ error: "invalid sequence edit" }, 400);
+  const conflict = "This video was updated. Reopen the editor to see the latest version.";
+  if (video.version !== patch.data.version) return c.json({ error: conflict }, 409);
+  try {
+    const plan = video.planId ? await getPlan(owner, video.planId) : null;
+    const spec = await editSequence(video.spec, patch.data, plan?.direction);
+    if (!await saveVideoVersion(owner, video.videoId, video.version, spec)) return c.json({ error: conflict }, 409);
     const updated = await getVideo(owner, video.videoId);
     return updated ? c.json(present(updated)) : c.json({ error: "video not found" }, 404);
   } catch (err) {

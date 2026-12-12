@@ -82,6 +82,7 @@ export async function footageFor(shots: Shot[]): Promise<Clip[][]> {
 }
 
 const clipName = (src: string) => createHash("sha256").update(src).digest("hex").slice(0, 32) + ".mp4";
+export const clipUrl = (src: string) => `${PUBLIC_URL}/media/clip/${clipName(src)}`;
 export const isClipName = (name: string) => /^[0-9a-f]{32}\.mp4$/.test(name);
 const downloads = new Map<string, Promise<void>>();
 
