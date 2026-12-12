@@ -67,3 +67,17 @@ Lyric timing is an even spread, not speech recognition — the studio lets the u
   errors: { market, error }[];         // markets that failed (others still returned)
 }
 ```
+
+## Videos and rendering
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | /videos `{planId, market, index}` | Builds (or returns) the video for one planned post. Rebuilds a new version if the post's hook, caption or template changed. |
+| GET | /videos?planId= | Videos of a plan, with `status` (draft, queued, rendering, ready, failed), `progress`, `downloadUrl` (signed, 24 h, only when the MP4 matches the current version) and `stale`. |
+| GET | /videos/:id | One video, same shape, plus its VideoSpec. |
+| POST | /videos/:id/render | Queues an MP4 render (Remotion, 1080×1920, H.264 + AAC). Poll GET /videos/:id. |
+| POST | /plans/:id/render | Queues every video of the plan without a current MP4. |
+| GET | /plans/:id/pack-link | Signed link (1 h) to a zip of the finished MP4s, `schedule.csv` and a README. |
+| GET | /media/audio/:songId, /media/video/:id, /media/pack/:id | Signed, expiring media links (no auth header needed; HMAC with a per-kind prefix). |
+
+Renders run one at a time in the API process. The composition is loaded from `REMOTION_SERVE_URL` (default `https://app.earcut.com/remotion/`, built by the dashboard), so preview and render use identical code. Renders interrupted by a restart are re-queued on boot. MP4s live on the volume under `uploads/renders/`.
