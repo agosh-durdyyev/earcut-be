@@ -4,7 +4,8 @@ import { cors } from "hono/cors";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
-import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
+import { demoProductImage } from "./demoProducts.js";
+import { authConfigured, currentUser, DEMO_USERS, demoSession, signInWithGoogle, type User } from "./auth.js";
 import { getProfiles, profileFor, saveProfile } from "./profile.js";
 import { listThreads, migrateMessages, readThread, sendMessage, unreadCount } from "./messages.js";
 import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists, recordArtistPayment } from "./offers.js";
@@ -127,6 +128,7 @@ app.post("/auth/demo", async (c) => {
     knownUsers.add(result.user.sub);
     await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
+    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); }
     await seedDemoProfile(result.user.sub, role);
     return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
@@ -733,18 +735,123 @@ async function seedDemoProfile(userId: string, role: "artist" | "brand") {
   await saveProfile(userId, role, value);
 }
 
-// The demo brand starts with a few open offers (fictional brand, no images needed).
+// Demo brand offers: fictional brands and people (real brands next to real artists would imply partnerships that
+// don't exist), written like real creator briefs: exact deliverables, do's and don'ts, usage rights, exclusivity,
+// approval rounds, payment terms. Bump DEMO_OFFERS_VERSION to rewrite the demo offers already in the database.
+const DEMO_OFFERS_VERSION = 3;
+type DemoOffer = { deal: { brand: string; product: string; brief: string; cta: string; image?: string }; amount: number; days: number; deliverables: number; contact: [string, string]; dos: string; donts: string; usage: string; notes: string };
+const DEMO_OFFERS: DemoOffer[] = [
+  {
+    deal: { brand: "Fizz & Co", product: "Sparkling Lime, 330 ml can", brief: "Summer launch of our new lime flavour. We want the moment the can opens to land on the beat: friends outdoors, golden hour, the song carrying the vibe. Not a TV ad: it should feel like your own post.", cta: "In Mega Image and Kaufland now" },
+    amount: 800, days: 14, deliverables: 5, contact: ["Ioana Marin", "Brand manager"],
+    dos: "Can visible and opened in the first 3 seconds\nOutdoors in daylight or golden hour\nTag @fizzandco and use #ad (#reclama in Romanian posts)\nTurn on the platform's paid-partnership label\nShow the label side of the can at least once",
+    donts: "No alcohol in shot, and no mixing the drink with alcohol\nNo one under 18 on camera\nNo health or energy claims (\"healthy\", \"boosts energy\")\nNo other drink brands visible\nDon't pour it into a glass: keep the can in hand",
+    usage: "Organic on your TikTok and Instagram for 30 days; we may reshare on @fizzandco with credit",
+    notes: "Drafts to us 48 h before posting; up to 2 rounds of changes. Category exclusivity (soft drinks) from posting until 30 days after. Payment: 50% on acceptance, 50% within 15 days of the last post, against invoice. Send reach and views screenshots 7 days after each post.",
+  },
+  {
+    deal: { brand: "Nordwind", product: "Pulse running sneakers", brief: "Pulse is built for the city at night. Show the sneakers moving to your song: walking out of the venue, dancing in the street, running for the last tram. Movement first, product second.", cta: "Run with Nordwind, link in bio" },
+    amount: 1500, days: 10, deliverables: 6, contact: ["Andrei Pavel", "Partnerships lead"],
+    dos: "Sneakers in motion in every video, at least one close-up of the sole\nNight city: streetlights, neon, wet asphalt\nUse our link in bio and the code NIGHT15 in the caption\nCut the steps on the beat where you can\nTag @nordwind and disclose with #ad",
+    donts: "No driving or riding scenes\nNo other sportswear logos visible (cover or blur them)\nNo performance claims (\"run faster\", \"prevents injury\")\nNo filming on train tracks, roads in traffic or rooftops\nNo profanity in on-screen text",
+    usage: "Organic for 30 days, plus Spark Ads on your posts for 60 days (we pay the media)",
+    notes: "One shoot day is fine for all 6. Drafts 72 h before posting; 2 rounds of changes. Exclusivity: no other footwear brand for 60 days. Paid within 30 days of invoice after the last post. Keep the raw clips: we may ask for 3 for our own ads (paid separately).",
+  },
+  {
+    deal: { brand: "Lumen", product: "Lumen X phone camera", brief: "Shot on Lumen X: your real life on tour. Concerts, backstage, the drive home at 3 am. Low light is where Lumen X shines, so we want the night shots.", cta: "Shot on Lumen X" },
+    amount: 2000, days: 8, deliverables: 8, contact: ["Elena Dobre", "Creator partnerships"],
+    dos: "Everything labelled \"Shot on Lumen X\" must really be filmed on the phone we send\nAt least 2 low-light shots per video (stage, backstage, street)\nShow the phone in hand in at least one shot\nCaption ends with #ShotOnLumenX #ad\nKeep the original footage for 90 days in case we need to verify it",
+    donts: "No footage from other cameras or drones in a \"Shot on\" video\nNo beauty or face filters\nNo competitor phones visible\nDon't mention prices or specs we haven't approved\nNo fans filmed close-up without their consent",
+    usage: "Organic plus Partnership ads (whitelisting) for 60 days; social only, no TV or outdoor",
+    notes: "Phone is shipped to you and is yours to keep. Drafts 48 h before posting; 2 rounds of changes. Exclusivity: no other phone brand for 90 days. 30% on acceptance, 70% within 30 days after the last post.",
+  },
+  {
+    deal: { brand: "Velour", product: "Glow lipstick, Coral 07", brief: "Getting ready before a show: the dressing room, the mirror, the last touch before you walk on stage. Coral 07 is the confidence moment.", cta: "Find your glow at Velour.ro" },
+    amount: 900, days: 16, deliverables: 4, contact: ["Sara Iliescu", "Marketing manager"],
+    dos: "Apply the lipstick on camera in at least 2 videos\nNatural light or the dressing-room mirror lights\nClose-up of the colour on the lips, held for 2 seconds\nTag @velour.ro, #ad, and mention the shade Coral 07\nPaid-partnership label on",
+    donts: "No skin-smoothing, beauty or colour filters on the lips (advertising rules)\nNo before/after comparisons\nNo claims we haven't approved (\"24-hour wear\", \"vegan\")\nNo other cosmetics brands visible\nNo one under 18",
+    usage: "Organic for 30 days; reshare on @velour.ro with credit for 90 days",
+    notes: "We send 2 lipsticks before the shoot. Drafts 48 h before posting; 1 round of changes. No exclusivity. Payment within 14 days of the last post.",
+  },
+  {
+    deal: { brand: "Sunline Festival", product: "Summer 2027 festival pass", brief: "Early-bird passes for Sunline 2027 go on sale this month. Make people feel the festival before it happens: crowds, sunsets, your song as the soundtrack of the summer.", cta: "Early-bird passes at sunline.ro" },
+    amount: 1200, days: 33, deliverables: 5, contact: ["Radu Stan", "Artist relations"],
+    dos: "Use the official festival footage pack we share, or your own live footage\nMention early-bird pricing ends 31 January\nLink only to sunline.ro for tickets\nTag @sunlinefest and #ad",
+    donts: "Don't name other artists on the 2027 line-up before we announce them\nNo resale or unofficial ticket links\nNo drug or heavy drinking references\nNo other festival names or merch\nNo drone footage over crowds that we didn't supply",
+    usage: "Organic for 45 days; we may use the videos in our own paid social until the festival ends",
+    notes: "Open to artists on our 2027 shortlist. Drafts 72 h before posting; 2 rounds of changes. Exclusivity: no other Romanian summer festival promo until 31 August 2027. Two festival passes for you on top of the fee. Paid within 30 days of invoice.",
+  },
+  {
+    deal: { brand: "Ride", product: "Ride e-scooters, first ride free", brief: "Getting home after the gig without waiting for a taxi. Show the city at night, the freedom of the ride, and the free first ride with the code SONG.", cta: "Code SONG: your first ride is free" },
+    amount: 600, days: 18, deliverables: 3, contact: ["Mihai Voicu", "Growth marketing"],
+    dos: "Helmet on in every riding shot\nRide in bike lanes or on quiet streets\nShow the app unlock in at least one video\nCode SONG on screen and in the caption\nTag @ride.ro and #ad",
+    donts: "No riding on sidewalks or pedestrian zones\nNo two people on one scooter\nNo phone in hand while riding\nNo riding after drinking, and no drinks in shot\nNo one under 18 riding",
+    usage: "Organic for 30 days; promo code tracked for 60 days",
+    notes: "Bonus: €1 per new rider who uses code SONG, paid monthly for 60 days. Drafts 48 h before posting; 1 round of changes. Payment within 14 days of the last post.",
+  },
+  {
+    deal: { brand: "Pocket Studio", product: "Pocket Studio app, 3 months of Pro", brief: "Show how the song started: a beat sketched on your phone in the bus, backstage or in bed, then the finished track. Pocket Studio is where ideas start.", cta: "Get 3 months of Pro free, link in bio" },
+    amount: 700, days: 20, deliverables: 4, contact: ["Vlad Ene", "Creator partnerships"],
+    dos: "Show the app for real: a screen recording or the phone in hand\nStart from a rough idea in the app, end on the finished song\nMention the free 3 months of Pro and the link in bio\nTag @pocketstudio and use #ad",
+    donts: "No features the app doesn't have (no \"AI writes your song\")\nDon't say the finished track was made only in Pocket Studio if it wasn't\nNo other music apps on screen\nDon't show other people's music in the app without their permission",
+    usage: "Organic on your TikTok, Instagram and YouTube Shorts for 30 days; app store page reshare for 90 days",
+    notes: "Pro account for you from day one. Drafts 48 h before posting; 2 rounds of changes. No exclusivity. Paid within 21 days of the last post; we report installs from your link weekly.",
+  },
+];
+const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const demoDetails = (o: DemoOffer) => ({ deliverables: o.deliverables, deadline: day(o.days), dos: o.dos, donts: o.donts, usage: o.usage, notes: o.notes, contactName: o.contact[0], contactRole: o.contact[1], demoVersion: DEMO_OFFERS_VERSION });
+
+// Rewrites demo offers from an older version in place (same ids, so bids, applications, deals and threads stay).
+// Returns whether the owner already has offers.
+async function refreshDemoOffers(owner: string) {
+  const existing = await db()`select id, deal, details from offers where owner_id = ${owner}`;
+  for (const o of existing) {
+    const seed = DEMO_OFFERS.find((d) => d.deal.brand === (o.deal as { brand?: string }).brand);
+    if (!seed || (o.details as { demoVersion?: number } | null)?.demoVersion === DEMO_OFFERS_VERSION) continue;
+    const image = await demoProductImage(seed.deal.brand);
+    await db()`update offers set deal = deal || ${db().json({ ...seed.deal, ...(image ? { image } : {}) })}, details = ${db().json(demoDetails(seed))},
+        amount = ${seed.amount}, currency = 'EUR', budget = ${`EUR ${seed.amount.toLocaleString("en")} for ${seed.deliverables} videos`} where id = ${o.id}`;
+  }
+  // Demo offers added in a later version (Pocket Studio in v3) are created for brands that were seeded before.
+  if (existing.length) {
+    const have = new Set(existing.map((o) => (o.deal as { brand?: string }).brand));
+    for (const o of DEMO_OFFERS) if (!have.has(o.deal.brand)) await createDemoOffer(owner, o);
+  }
+  return existing.length > 0;
+}
+async function createDemoOffer(owner: string, o: DemoOffer) {
+  const image = await demoProductImage(o.deal.brand);
+  const id = await createOffer(owner, { deal: { ...o.deal, ...(image ? { image } : {}) }, details: demoDetails(o), amount: o.amount, currency: "EUR" });
+  // createOffer keeps only the known detail fields: stamp the demo version so the refresh leaves it alone.
+  await db()`update offers set details = details || ${db().json({ demoVersion: DEMO_OFFERS_VERSION })} where id = ${id}`;
+}
+
+// One-off, demo account only: the demo artist's song changed from "Cola Song" to "Pentru Totdeauna" (12 Dec).
+// Moves the accepted deal and the applications to the new song's plans, carries the campaign dates over, then
+// removes the old song, its plans and their renders. Does nothing once the old song is gone.
+const DEMO_SONG_SWAP = { oldSong: "a0af5886-27a4-4be3-a9a2-dcdfa41f053d", plans: { "572f71ee-4c8a-4a61-aee6-2864defb86c7": "ed24b94d-91fb-4782-9859-351867f22a73", "5332f9e3-3966-4184-a369-a1ebe88853b0": "9428d317-d2a0-4d64-8a2d-7ab138b7f6a5" } };
+async function swapDemoSong(artist: string) {
+  const [old] = await db()`select id, file from songs where id = ${DEMO_SONG_SWAP.oldSong} and owner_id = ${artist}`;
+  if (!old) return;
+  const pairs = Object.entries(DEMO_SONG_SWAP.plans);
+  const targets = await db()`select id from plans where id in ${db()(pairs.map(([, to]) => to))} and owner_id = ${artist}`;
+  if (targets.length !== pairs.length) return;
+  const files = await db()`select file from videos where plan_id in ${db()(pairs.map(([from]) => from))} and file is not null`;
+  await db().begin(async (tx) => {
+    for (const [from, to] of pairs) {
+      await tx`update offers set plan_id = ${to} where plan_id = ${from}`;
+      await tx`update applications set plan_id = ${to} where plan_id = ${from}`;
+      await tx`update plans set data = data || jsonb_build_object('campaign', (select data->'campaign' from plans where id = ${from}))
+        where id = ${to} and (select data ? 'campaign' from plans where id = ${from})`;
+    }
+    await tx`delete from plans where id in ${tx(pairs.map(([from]) => from))} and owner_id = ${artist}`;
+    await tx`delete from songs where id = ${old.id} and owner_id = ${artist}`;
+  });
+  await Promise.all([old.file, ...files.map((f) => f.file)].filter(Boolean).map((f) => rm(f as string, { force: true })));
+}
+
+// The demo brand starts with these offers, open to every artist.
 async function seedDemoOffers(owner: string) {
-  const [n] = await db()`select count(*)::int as n from offers where owner_id = ${owner}`;
-  if (n.n > 0) return;
-  // Fictional brands only: real brands next to real artists would imply partnerships that don't exist.
-  const seeds = [
-    { deal: { brand: "Fizz & Co", product: "Sparkling Lime, 330 ml", brief: "Summer evenings with friends, outdoors, light and fun", cta: "Find it in stores" }, budget: "€800 for 5 videos" },
-    { deal: { brand: "Nordwind", product: "Pulse running sneakers", brief: "Movement, city at night, dancing in the street", cta: "Run with Nordwind" }, budget: "€1,500 for 6 videos" },
-    { deal: { brand: "Lumen", product: "Lumen X phone camera", brief: "Shot on Lumen X: concerts, backstage, night shots", cta: "Shot on Lumen X" }, budget: "€2,000 for 8 videos" },
-    { deal: { brand: "Velour", product: "Glow lipstick, Coral 07", brief: "Stage looks, confidence, getting ready before a show", cta: "Find your glow" }, budget: "€900 for 4 videos" },
-    { deal: { brand: "Sunline Festival", product: "Summer 2027 festival pass", brief: "Festival season, crowds, sunsets, friends", cta: "Passes on sale now" }, budget: "€1,200 for 5 videos" },
-    { deal: { brand: "Ride", product: "Ride e-scooters, first ride free", brief: "Getting around the city, freedom, late-night rides", cta: "Use code SONG for a free ride" }, budget: "€600 for 3 videos" },
-  ];
-  for (const s of seeds) await createOffer(owner, s);
+  if (await refreshDemoOffers(owner)) return;
+  for (const o of DEMO_OFFERS) await createDemoOffer(owner, o);
 }

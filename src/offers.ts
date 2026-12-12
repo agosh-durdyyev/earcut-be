@@ -21,12 +21,15 @@ export const OfferDetails = z.object({
   donts: z.string().trim().max(600).default(""),
   usage: z.string().trim().max(200).default("Organic posts on the artist's TikTok, Instagram and YouTube for 30 days"),
   notes: z.string().trim().max(1000).default(""),
+  // The person artists talk to about this offer (shown with an avatar on the offer card).
+  contactName: z.string().trim().max(80).default(""),
+  contactRole: z.string().trim().max(80).default(""),
 });
 
 type Row = Record<string, unknown> & { id: string; owner_id: string; target_user: string | null; status: string };
 
 export async function listOffers(userId: string) {
-  const rows = (await db()`select o.*, u.name as brand_name, t.name as target_name, p.data->'campaign' as campaign from offers o
+  const rows = (await db()`select o.*, u.name as brand_name, u.picture as brand_picture, t.name as target_name, p.data->'campaign' as campaign from offers o
       join users u on u.id = o.owner_id left join users t on t.id = o.target_user left join plans p on p.id = o.plan_id
     where o.owner_id = ${userId}
        or (o.status = 'open' and (o.target_user is null or o.target_user = ${userId}))
@@ -42,7 +45,9 @@ export async function listOffers(userId: string) {
     const myApp = apps.find((a) => a.offer_id === r.id && a.artist_id === userId);
     return {
       offerId: r.id, deal: r.deal, details: r.details ?? {}, budget: r.budget, amount: r.amount === null ? null : Number(r.amount), currency: r.currency,
-      status: r.status, brandName: r.brand_name ?? "Brand", mine, bid: !!r.target_user, targetName: r.target_name ?? null, targetUser: mine ? r.target_user : null, acceptedBy: mine ? r.accepted_by : null,
+      status: r.status, brandName: r.brand_name ?? "Brand",
+      brandContact: { name: (r.details as { contactName?: string } | null)?.contactName || (r.brand_name as string | null) || "Brand team", role: (r.details as { contactRole?: string } | null)?.contactRole || null, picture: (r.brand_picture as string | null) ?? null },
+      mine, bid: !!r.target_user, targetName: r.target_name ?? null, targetUser: mine ? r.target_user : null, acceptedBy: mine ? r.accepted_by : null,
       acceptedName: r.accepted_name ?? null, acceptedByMe: r.accepted_by === userId, planId: r.accepted_by === userId ? r.plan_id : null,
       invoice: r.status === "accepted" && (mine || r.accepted_by === userId),
       campaign: r.campaign ?? null, artistPaidAt: r.artist_paid_at ?? null,
