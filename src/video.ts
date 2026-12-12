@@ -8,6 +8,7 @@ import type { Direction, Look } from "./look.js";
 import { footageFor, localizeFootage, type Clip } from "./footage.js";
 import { clipPools } from "./clips.js";
 import { lineVisuals } from "./linevisuals.js";
+import type { Deal } from "./deal.js";
 
 // VideoSpec: every video is JSON. Templates are pure functions song + post + style -> spec.
 // Remotion (in earcut-dashboard/src/video) draws any spec; the server renders the same component.
@@ -29,7 +30,8 @@ export type Layer =
   | { id: string; type: "reply"; username: string; comment: string }
   | { id: string; type: "lyrics"; lines: Line[]; position: "center" | "bottom" }
   | { id: string; type: "waveform"; peaks: number[] }
-  | { id: string; type: "endcard"; title: string; artist: string; cta: string };
+  | { id: string; type: "endcard"; title: string; artist: string; cta: string }
+  | { id: string; type: "product"; image?: string; brand: string; product: string };
 export type Scene = { id: string; role: "hook" | "body" | "end"; start: number; end: number; layers: Layer[] };
 export type VideoSpec = {
   version: number;
@@ -43,6 +45,7 @@ export type VideoSpec = {
   brandPalette?: BrandPalette;
   footage?: FootageCut[]; // background clips on the video timeline, cut on the beat
   credits?: { author: string; page: string }[];
+  partner?: { brand: string }; // paid partnership: shown as a tag for the whole video
   label: "ai_assisted";
   market?: string;
   source?: { hook: string; caption: string; template: string; look?: string; visuals?: string }; // the post (and look) this was built from; a change triggers a new version
@@ -229,6 +232,7 @@ export async function videoForPost(owner: string, planId: string, market: string
     lyrics: loaded.lrc ? timeLyrics(loaded.lrc, w, loaded.bars) : loaded.lyrics.filter((l) => l.end > w.start && l.t < w.end),
   };
   const palette = (await findBrandKit(owner, plan.song.artist))?.palette;
+  const deal = (plan as { deal?: Deal }).deal;
   const direction = plan.direction;
   const build = async () => {
     let pools: Clip[][] = [];
@@ -263,6 +267,8 @@ export async function videoForPost(owner: string, planId: string, market: string
     }
     const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
+    if (deal) applyDeal(spec, deal);
+    if (spec.source) spec.source.visuals = `${spec.source.visuals}:${dealKey(deal)}`;
     return palette ? applyBrandPalette(spec, palette) : spec;
   };
   const [existing] = await db()`select id from videos where plan_id = ${planId} and market = ${market} and post_index = ${index} and owner_id = ${owner}`;
@@ -284,7 +290,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
   const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
   const hasFootage = !!v.spec.footage?.length || !direction;
-  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === `lines1:${song.video ? 0 : song.aiShots?.length ?? 0}`;
+  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === `lines1:${song.video ? 0 : song.aiShots?.length ?? 0}:${dealKey(deal)}`;
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
   const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : await build();
@@ -331,4 +337,13 @@ export function videoAudioLinks(spec: VideoSpec, ttlSec = 6 * 3600, base?: strin
     previewAudioUrl: `${signedLink("audio", spec.song.songId, ttlSec, base)}&from=${spec.song.start}&to=${spec.song.end}`,
     voiceoverUrl: spec.voiceover && signedLink("voiceover", spec.voiceover.hash, ttlSec, base),
   };
+}
+
+// Brand deal: product card in the body, "paid partnership" tag throughout, brand CTA on the end card.
+const dealKey = (d?: Deal) => (d ? createHash("sha1").update(JSON.stringify([d.brand, d.product, d.cta, d.image])).digest("hex").slice(0, 8) : "none");
+function applyDeal(spec: VideoSpec, d: Deal) {
+  spec.partner = { brand: d.brand };
+  const body = spec.scenes.find((sc) => sc.role === "body");
+  if (body) body.layers.push({ id: "s2.product", type: "product", image: d.image, brand: d.brand, product: d.product });
+  for (const sc of spec.scenes) for (const l of sc.layers) if (l.type === "endcard" && d.cta) l.cta = d.cta;
 }

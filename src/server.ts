@@ -6,10 +6,11 @@ import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
 import { db, migrate, upsertUser } from "./db.js";
-import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
+import { createPlan, getPlan, listPlans, restylePlan, setPlanDeal, updatePlan, UserError } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
+import { DEAL_DIR, isDealImageName, saveDealImage } from "./deal.js";
 import { aiShotsConfigured, generateAiShots, type AiShotsState } from "./aishots.js";
 import { tidyTitle } from "./title.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
@@ -470,6 +471,19 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+// Brand deals: product image upload, then attach to a plan.
+app.post("/deals/image", async (c) => {
+  const form = await c.req.parseBody();
+  if (!(form.image instanceof File)) return c.json({ error: "image file is required (field: image)" }, 400);
+  try { return c.json({ url: await saveDealImage(form.image) }); }
+  catch (err) { return c.json({ error: (err as Error).message }, 400); }
+});
+app.patch("/plans/:id/deal", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { deal?: unknown };
+  try { return c.json(await setPlanDeal(c.get("user").sub, c.req.param("id"), body.deal ?? null)); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? (err.message.includes("not found") ? 404 : 400) : 500); }
+});
+
 // AI shots: generate a shot set for this song (billable; runs in the background, progress on the song).
 app.post("/songs/:id/ai-shots", async (c) => {
   const user = c.get("user");
@@ -532,6 +546,15 @@ app.get("/media/userclip/:name", async (c) => {
 });
 
 // Stock footage copies: public stock clips, content-addressed names, so no signature needed.
+app.get("/media/deal/:name", async (c) => {
+  const name = c.req.param("name");
+  if (!isDealImageName(name)) return c.json({ error: "not found" }, 404);
+  const file = join(DEAL_DIR, name);
+  const info = await stat(file).catch(() => null);
+  if (!info) return c.json({ error: "not found" }, 404);
+  const type = name.endsWith(".png") ? "image/png" : name.endsWith(".webp") ? "image/webp" : "image/jpeg";
+  return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream, { headers: { "content-type": type, "cache-control": "public, max-age=604800, immutable" } });
+});
 app.get("/media/clip/:name", async (c) => {
   const name = c.req.param("name");
   if (!isClipName(name)) return c.json({ error: "not found" }, 404);
