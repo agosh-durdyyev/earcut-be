@@ -648,10 +648,14 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { serv
 async function seedDemoOffers(owner: string) {
   const [n] = await db()`select count(*)::int as n from offers where owner_id = ${owner}`;
   if (n.n > 0) return;
+  // Fictional brands only: real brands next to real artists would imply partnerships that don't exist.
   const seeds = [
     { deal: { brand: "Fizz & Co", product: "Sparkling Lime, 330 ml", brief: "Summer evenings with friends, outdoors, light and fun", cta: "Find it in stores" }, budget: "€800 for 5 videos" },
-    { deal: { brand: "Fizz & Co", product: "Zero Mango", brief: "Festival season, dancing, energy without sugar", cta: "Try Zero Mango" }, budget: "€1,200 for 7 videos" },
-    { deal: { brand: "Fizz & Co", product: "Cold Brew Can", brief: "Late nights in the studio, creative flow", cta: "Stay up with Fizz" }, budget: "€500 for 3 videos" },
+    { deal: { brand: "Nordwind", product: "Pulse running sneakers", brief: "Movement, city at night, dancing in the street", cta: "Run with Nordwind" }, budget: "€1,500 for 6 videos" },
+    { deal: { brand: "Lumen", product: "Lumen X phone camera", brief: "Shot on Lumen X: concerts, backstage, night shots", cta: "Shot on Lumen X" }, budget: "€2,000 for 8 videos" },
+    { deal: { brand: "Velour", product: "Glow lipstick, Coral 07", brief: "Stage looks, confidence, getting ready before a show", cta: "Find your glow" }, budget: "€900 for 4 videos" },
+    { deal: { brand: "Sunline Festival", product: "Summer 2027 festival pass", brief: "Festival season, crowds, sunsets, friends", cta: "Passes on sale now" }, budget: "€1,200 for 5 videos" },
+    { deal: { brand: "Ride", product: "Ride e-scooters, first ride free", brief: "Getting around the city, freedom, late-night rides", cta: "Use code SONG for a free ride" }, budget: "€600 for 3 videos" },
   ];
   for (const s of seeds) await createOffer(owner, s);
 }
