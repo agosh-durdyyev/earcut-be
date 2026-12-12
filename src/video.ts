@@ -28,7 +28,7 @@ export type VideoSpec = {
 };
 
 const PALETTES: [string, string][] = [["#222222", "#3b5a2a"], ["#1d2a33", "#3f7f8f"], ["#2a2233", "#6a5c8f"], ["#332a1d", "#a8873f"], ["#331d24", "#8f3f55"], ["#1f2b24", "#2f6f55"]];
-const FILTERS: VideoSpec["style"]["filter"][] = ["none", "grain", "warm", "mono"];
+const FILTERS: VideoSpec["style"]["filter"][] = ["none", "grain", "warm", "none"];
 const REACTIONS: Record<string, string[]> = { default: ["wait for it…", "this part >>>", "the second line though", "replaying this all day"] };
 
 function seeded(seed: string) {
