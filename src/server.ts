@@ -46,17 +46,17 @@ const UPLOADS = join(process.cwd(), "uploads");
 await mkdir(UPLOADS, { recursive: true });
 await migrate();
 
-type Song = Analysis & { songId: string; file: string; title?: string; artist?: string; createdAt?: string };
+type Song = Analysis & { songId: string; file: string; title?: string; artist?: string; createdAt?: string; lyricsFrom?: string };
 const isId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 
 // Rows are only visible to their owner; anything else looks like "not found".
 async function loadSong(id: string, user: User): Promise<Song | null> {
   if (!isId(id)) return null;
   const [r] = await db()`select * from songs where id = ${id} and owner_id = ${user.sub}`;
-  return r ? { songId: r.id, file: r.file, title: r.title ?? undefined, artist: r.artist ?? undefined, createdAt: r.created_at, ...r.analysis } : null;
+  return r ? { songId: r.id, file: r.file, title: r.title ?? undefined, artist: r.artist ?? undefined, createdAt: r.created_at, ...r.analysis, lyricsFrom: r.source?.lyricsFrom ?? (r.analysis?.lyrics?.length ? "user" : undefined) } : null;
 }
 async function saveSongAnalysis(song: Song) {
-  const { songId: _i, file: _f, title: _t, artist: _a, createdAt: _c, ...analysis } = song;
+  const { songId: _i, file: _f, title: _t, artist: _a, createdAt: _c, lyricsFrom: _l, ...analysis } = song;
   await db()`update songs set analysis = ${db().json(analysis as never)}, updated_at = now() where id = ${song.songId}`;
 }
 const pub = ({ file: _f, ...rest }: Song) => rest;
@@ -246,6 +246,10 @@ app.patch("/songs/:id", async (c) => {
     song.hook = { start, end, score: song.hook.score };
   }
   if (body.hook || body.lyrics !== undefined) {
+    if (body.lyrics !== undefined) {
+      song.lyricsFrom = body.lyrics.trim() ? "user" : undefined;
+      await db()`update songs set source = coalesce(source, '{}'::jsonb) || ${db().json({ lyricsFrom: song.lyricsFrom ?? null } as never)} where id = ${song.songId}`;
+    }
     if (body.lyrics !== undefined) song.lrc = lrcLines(body.lyrics).length >= 2 ? body.lyrics.slice(0, 50_000) : undefined;
     const text = body.lyrics ?? song.lrc ?? song.lyrics.map((l) => l.text).join("\n");
     song.lyrics = timeLyrics(text, song.hook, song.bars);
