@@ -10,6 +10,7 @@ import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } fr
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
+import { aiShotsConfigured, generateAiShots, type AiShotsState } from "./aishots.js";
 import { tidyTitle } from "./title.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
 import { addClip, deleteClip, listClips, splitMusicVideo, userClipFile } from "./clips.js";
@@ -20,7 +21,7 @@ import { enqueueRender, renderProgress, resumeRenders } from "./render.js";
 import { fileSize, serveAudio, signedLink, verifyLink } from "./media.js";
 import { addVoiceover, voiceoverEnabled, VoiceoverError } from "./voiceover.js";
 import { deliverRegistrations, telegramConfigured } from "./telegram.js";
-import { brandInput, brandSource, inspectBrand, listBrandKits, saveBrandKit } from "./brand.js";
+import { findBrandKit, brandInput, brandSource, inspectBrand, listBrandKits, saveBrandKit } from "./brand.js";
 import { ZipArchive } from "archiver";
 import { execFile } from "node:child_process";
 
@@ -282,7 +283,7 @@ app.get("/songs/:id/audio", async (c) => {
   const type = song.file.endsWith(".wav") ? "audio/wav" : song.file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
   return new Response(Readable.toWeb(createReadStream(song.file)) as ReadableStream, { headers: { "content-type": type } });
 });
-app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES, footage: footageConfigured() }));
+app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES, footage: footageConfigured(), aiVideo: aiShotsConfigured() }));
 
 // POST /plan  { songId? | artist+title, genre?, markets: MarketCode[], templates?, postsPerMarket?, releaseDate? }
 app.post("/plan", async (c) => {
@@ -469,6 +470,21 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+// AI shots: generate a shot set for this song (billable; runs in the background, progress on the song).
+app.post("/songs/:id/ai-shots", async (c) => {
+  const user = c.get("user");
+  const song = await loadSong(c.req.param("id"), user);
+  if (!song) return c.json({ error: "song not found" }, 404);
+  if (!aiShotsConfigured()) return c.json({ error: "AI video isn't connected yet (FAL_KEY missing on the server)." }, 503);
+  const st = (song as { aiShotsState?: AiShotsState }).aiShotsState;
+  if (st?.state === "running" && Date.now() - Date.parse(st.startedAt) < 15 * 60_000) return c.json({ error: "Already generating shots for this song." }, 409);
+  const body = (await c.req.json().catch(() => ({}))) as { count?: number; notes?: string; grade?: string };
+  const kit = song.artist ? await findBrandKit(user.sub, song.artist) : null;
+  void generateAiShots({ songId: song.songId, title: song.title ?? "Untitled", artist: song.artist ?? "", lyrics: song.lyrics, lrc: song.lrc },
+    { count: Number(body.count) || 8, notes: typeof body.notes === "string" ? body.notes : undefined, grade: typeof body.grade === "string" ? body.grade : undefined, facts: kit?.facts });
+  return c.json({ ok: true, state: "running" }, 202);
+});
+
 // Delete a video (its versions cascade) or a whole plan (its videos cascade), plus rendered MP4s.
 app.delete("/videos/:id", async (c) => {
   const id = c.req.param("id");

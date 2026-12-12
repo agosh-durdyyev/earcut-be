@@ -143,7 +143,7 @@ async function download(src: string, file: string) {
 
 // Swap provider URLs in the cuts for our own copies. Clips that fail to download keep the provider URL.
 export async function localizeFootage<T extends { src: string }>(cuts: T[]): Promise<T[]> {
-  const urls = [...new Set(cuts.map((c) => c.src).filter((s) => /^https:\/\/(videos\.pexels\.com|player\.vimeo\.com|cdn\.pixabay\.com|upload\.wikimedia\.org)\//.test(s)))];
+  const urls = [...new Set(cuts.map((c) => c.src).filter((s) => /^https:\/\/(videos\.pexels\.com|player\.vimeo\.com|cdn\.pixabay\.com|upload\.wikimedia\.org|([a-z0-9-]+\.)*fal\.media)\//.test(s)))];
   const local = new Map<string, string>();
   await Promise.all(urls.map(async (src) => {
     const name = clipName(src);
