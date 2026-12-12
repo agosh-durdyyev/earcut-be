@@ -65,8 +65,8 @@ export async function createPlan(owner: string, req: { songId?: string; artist?:
   if (!markets.length || markets.length > 10) throw new UserError(`markets: 1-10 of ${Object.keys(MARKETS).join(", ")}`);
   const kit = await findBrandKit(owner, artist);
   const [result, direction] = await Promise.all([
-    planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, brandTone: kit?.tone }),
-    directLook({ title, artist, genre: req.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone }, brief),
+    planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, brandTone: kit?.tone, brandFacts: kit?.facts }),
+    directLook({ title, artist, genre: req.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone, facts: kit?.facts }, brief),
   ]);
   if (!result.markets.length) throw new Error("planning failed: " + JSON.stringify(result.errors));
   const planId = randomUUID();
@@ -119,7 +119,7 @@ export async function restylePlan(owner: string, planId: string, input: { brief?
   if (input.fresh || !plan.direction || brief.footageNotes !== plan.brief?.footageNotes) {
     const song = plan.songId ? await songContext(owner, plan.songId) : null;
     const kit = await findBrandKit(owner, plan.song.artist);
-    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone }, brief);
+    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone, facts: kit?.facts }, brief);
   } else direction = restyle(plan.direction, brief);
   const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, brief, direction };
   await db()`update plans set data = ${db().json(data as never)} where id = ${planId} and owner_id = ${owner}`;

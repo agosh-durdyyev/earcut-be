@@ -111,7 +111,7 @@ export function resolveLook(brief: Brief, picked: Omit<Look, "vignette" | "capti
   };
 }
 
-export type SongFacts = { title: string; artist: string; genre?: string; bpm?: number; energy?: string; lyrics?: string; tone?: string };
+export type SongFacts = { title: string; artist: string; genre?: string; bpm?: number; energy?: string; lyrics?: string; tone?: string; facts?: string };
 
 export async function directLook(song: SongFacts, brief: Brief): Promise<Direction> {
   const fixed = (Object.entries(brief) as [string, unknown][])
@@ -121,6 +121,7 @@ export async function directLook(song: SongFacts, brief: Brief): Promise<Directi
     song.bpm ? `Tempo: ${Math.round(song.bpm)} BPM. ${song.energy ?? ""}` : "",
     song.lyrics ? `<lyrics>\n${song.lyrics.slice(0, 2500)}\n</lyrics>` : "No lyrics available: work from title, tempo and genre.",
     song.tone ? `<artist_voice>${song.tone.slice(0, 600)}</artist_voice>` : "",
+    song.facts ? `<artist_context>${song.facts.slice(0, 1500)}</artist_context> (from the artist's site: use it for shot ideas, e.g. the tour city skyline or a concert crowd from behind)` : "",
     brief.footageNotes ? `<user_notes>${brief.footageNotes}</user_notes>` : "",
     `Options:
 - vibe: ${VIBES.join(", ")}

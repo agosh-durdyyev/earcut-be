@@ -46,6 +46,7 @@ export type PlanRequest = {
   templates?: TemplateId[];
   postsPerMarket?: number; // default 7
   brandTone?: string;
+  brandFacts?: string;
 };
 
 const SYSTEM = `You plan the release week of a song on TikTok/Reels/Shorts for a record label, one market at a time.
@@ -68,6 +69,7 @@ async function planMarket(req: PlanRequest, code: MarketCode): Promise<MarketPla
     `Song: "${req.title}" by ${req.artist}${req.genre ? ` (${req.genre})` : ""}`,
     req.lyrics ? `Lyrics (hook section):\n${req.lyrics}` : "No lyrics provided.",
     ...(req.brandTone ? [`Artist voice notes: ${JSON.stringify(req.brandTone)}`] : []),
+    ...(req.brandFacts ? [`<artist_context>\n${req.brandFacts.slice(0, 1500)}\n</artist_context>\nThese facts are from the artist's own site. Build some hooks on them (an upcoming show in a city, the new album, a fan name) when they fit the market. Never invent other facts.`] : []),
     `Market: ${m.name}. Language: ${m.language}. Time zone: ${m.tz}.`,
     `Templates you can use:\n${templates.map((t) => `- ${t}: ${TEMPLATES[t]}`).join("\n")}`,
     `Plan exactly ${n} posts from day -3 to day 6, using every template at least once.`,

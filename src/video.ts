@@ -57,7 +57,7 @@ function seeded(seed: string) {
   return () => ((h = (h * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean };
+type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean; video?: { src: string; duration: number } };
 type PostIn = { template: string; hook: string; caption: string; market?: string };
 
 export function matchesPost(spec: VideoSpec, post: PostIn) {
@@ -74,6 +74,20 @@ function cutPoints(len: number, bars: number[], beats: number[], pace: Look["pac
   if (points.length < 3) for (let t = 2.5; t < len - 1.5; t += 2.5) if (!points.includes(t)) points.push(t); // no beat grid: every 2.5 s
   points.sort((a, b) => a - b);
   return [...points, len];
+}
+
+// The song's own music video: most cuts stay in sync with the audio (the artist sings on the beat); every few
+// cuts jump to another moment of the video for variety.
+function musicVideoCuts(video: { src: string; duration: number }, songStart: number, points: number[], jumpEvery: number, rnd: () => number): FootageCut[] {
+  const cuts: FootageCut[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const from = points[i], to = points[i + 1], span = to - from;
+    const synced = songStart + from;
+    const jump = i > 0 && i % jumpEvery === 0;
+    const offset = jump ? Math.round(rnd() * Math.max(0, video.duration - span - 0.5) * 100) / 100 : synced;
+    cuts.push({ src: video.src, from, to, offset: Math.min(Math.max(0, offset), Math.max(0, video.duration - span)) });
+  }
+  return cuts;
 }
 
 function cutFootage(pools: Clip[][], points: number[], rnd: () => number) {
@@ -144,6 +158,11 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
       const seen = new Set<string>();
       credits = cuts.flatMap(({ clip }) => (!clip.page || seen.has(clip.page) ? [] : (seen.add(clip.page), [{ author: clip.author, page: clip.page }])));
     }
+  }
+  if (song.video && direction?.background !== "gradient") {
+    const pace = direction?.pace ?? "groove";
+    footage = musicVideoCuts(song.video, start, cutPoints(len, song.bars.map(rel).filter((t) => t > 0 && t < len), beats, pace), pace === "frantic" ? 2 : 3, rnd);
+    credits = undefined;
   }
   return {
     version: 1, template: post.template, market: post.market, footage, credits,

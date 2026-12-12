@@ -12,7 +12,7 @@ import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
 import { tidyTitle } from "./title.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
-import { addClip, deleteClip, listClips, userClipFile } from "./clips.js";
+import { addClip, deleteClip, listClips, splitMusicVideo, userClipFile } from "./clips.js";
 import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
 import { editVideoText, videoTextPatch } from "./video-text.js";
@@ -146,10 +146,19 @@ app.post("/analyze", async (c) => {
   if (!(audio instanceof File)) return c.json({ error: "audio file is required (field: audio)" }, 400);
   const songId = randomUUID();
   const ext = (extname(audio.name) || ".mp3").toLowerCase().replace(/[^.a-z0-9]/g, "");
-  const file = join(UPLOADS, songId + ext);
+  const isVideo = audio.type.startsWith("video/") || /^\.(mp4|mov|m4v|webm|mkv)$/.test(ext);
+  let file = join(UPLOADS, songId + ext);
   await writeFile(file, Buffer.from(await audio.arrayBuffer()));
+  let video: { src: string; duration: number } | undefined;
+  if (isVideo) {
+    const raw = file;
+    file = join(UPLOADS, songId + ".mp3");
+    try { video = await splitMusicVideo(raw, file); }
+    catch { await rm(raw, { force: true }); return c.json({ error: "Couldn't read that video. Try an MP4 or MOV." }, 422); }
+    await rm(raw, { force: true });
+  }
   try {
-    const analysis = await analyzeSong(file, {
+    const analysis: Analysis & { video?: typeof video } = await analyzeSong(file, {
       lyrics: typeof form.lyrics === "string" ? form.lyrics : undefined,
       hookLengthSec: Number(form.hookLength) || undefined,
     });
@@ -157,6 +166,7 @@ app.post("/analyze", async (c) => {
     const tags = await readFileTags(file, audio.name);
     const artist = (typeof form.artist === "string" && form.artist.trim()) || tags.artist || null;
     const title = tidyTitle((typeof form.title === "string" && form.title.trim()) || tags.title || null, artist);
+    if (video) analysis.video = video;
     const lyricsFrom = await addLyrics(analysis, { title, artist }, file);
     const source = lyricsFrom ? { lyricsFrom } : null;
     await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
