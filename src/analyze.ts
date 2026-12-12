@@ -82,6 +82,13 @@ function estimateTempo(env: Float32Array): number {
     const sc = scores[lag] * w;
     if (sc > bestScore) (bestScore = sc), (best = lag);
   }
+  // Half-time grooves (hip-hop, ballads) often autocorrelate at double speed: above 150 BPM,
+  // take the half tempo when it explains the rhythm nearly as well.
+  const half = best * 2;
+  if ((60 * FPS) / best > 150 && half <= maxLag + 1) {
+    const hs = Math.max(scores[half - 1] ?? 0, scores[half] ?? 0, scores[half + 1] ?? 0);
+    if (hs >= 0.7 * scores[best]) best = scores[half - 1] > scores[half] ? half - 1 : scores[half + 1] > scores[half] ? half + 1 : half;
+  }
   // Parabolic refinement for sub-frame precision.
   const a = scores[best - 1] ?? scores[best];
   const b = scores[best];
