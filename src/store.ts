@@ -1,6 +1,7 @@
 import { db } from "./db.js";
 import { MARKETS, planRelease, type MarketCode, type MarketPlan, type TemplateId } from "./plan.js";
 import { randomUUID } from "node:crypto";
+import { findBrandKit } from "./brand.js";
 
 // Data access shared by the REST routes and the agent's tools. Every query is scoped to the owner.
 
@@ -47,7 +48,8 @@ export async function createPlan(owner: string, req: { songId?: string; artist?:
   if (!artist || !title) throw new UserError("artist and title are required (or a song that has them)");
   const markets = req.markets.filter((m): m is MarketCode => m in MARKETS);
   if (!markets.length || markets.length > 10) throw new UserError(`markets: 1-10 of ${Object.keys(MARKETS).join(", ")}`);
-  const result = await planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket });
+  const kit = await findBrandKit(owner, artist);
+  const result = await planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, brandTone: kit?.tone });
   if (!result.markets.length) throw new Error("planning failed: " + JSON.stringify(result.errors));
   const planId = randomUUID();
   const data: PlanData = { ...result, releaseDate: req.releaseDate };

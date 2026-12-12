@@ -73,11 +73,15 @@ Lyric timing is an even spread, not speech recognition — the studio lets the u
 | Method | Path | What it does |
 |---|---|---|
 | POST | /videos `{planId, market, index}` | Builds (or returns) the video for one planned post. Rebuilds a new version if the post's hook, caption or template changed. |
-| GET | /videos?planId= | Videos of a plan, with `status` (draft, queued, rendering, ready, failed), `progress`, `downloadUrl` (signed, 24 h, only when the MP4 matches the current version) and `stale`. |
+| GET | /videos?planId= | Videos of a plan, with `status` (draft, queued, rendering, ready, failed), `progress`, `downloadUrl` (signed, 24 h, only when the MP4 matches the current version) and `stale`. Also returns `voiceoverEnabled` for Studio. |
 | GET | /videos/:id | One video, same shape, plus its VideoSpec. |
+| PATCH | /videos/:id/text `{version, edits: [{key, text}]}` | Saves edits to on-screen text as a new video version. Keys use `sceneId/layerId/field`, with `line-N` for zero-based lyric lines. Returns 409 if the submitted version is stale. |
+| POST | /videos/:id/voiceover `{voiceId?}` | Generates a localized script and stock voice for a green-screen or story post. Returns the video with the updated `spec.voiceover` layer and signed `voiceoverUrl`. Omit `voiceId` to use the market default. Repeating the request for the current voice reuses the saved version. |
 | POST | /videos/:id/render | Queues an MP4 render (Remotion, 1080×1920, H.264 + AAC). Poll GET /videos/:id. |
 | POST | /plans/:id/render | Queues every video of the plan without a current MP4. |
 | GET | /plans/:id/pack-link | Signed link (1 h) to a zip of the finished MP4s, `schedule.csv` and a README. |
-| GET | /media/audio/:songId, /media/video/:id, /media/pack/:id | Signed, expiring media links (no auth header needed; HMAC with a per-kind prefix). |
+| GET | /media/audio/:songId, /media/voiceover/:hash, /media/video/:id, /media/pack/:id | Signed, expiring media links (no auth header needed; HMAC with a per-kind prefix). Both audio routes support byte ranges. |
 
 Renders run one at a time in the API process. The composition is loaded from `REMOTION_SERVE_URL` (default `https://app.earcut.com/remotion/`, built by the dashboard), so preview and render use identical code. Renders interrupted by a restart are re-queued on boot. MP4s live on the volume under `uploads/renders/`.
+
+Voiceover generation requires `ELEVENLABS_API_KEY`. The API caches narration MP3s under `uploads/voiceovers/` with word timings in Postgres. Generating a voiceover creates a video version. Render that version to include narration, music ducking, timed captions and the **AI voice** label in the MP4.

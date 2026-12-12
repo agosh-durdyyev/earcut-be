@@ -1,11 +1,23 @@
-import { createHmac, createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { getPlan, isId, UserError } from "./store.js";
+import { signedLink } from "./media.js";
+import { findBrandKit, type BrandPalette } from "./brand.js";
 
 // VideoSpec: every video is JSON. Templates are pure functions song + post + style -> spec.
 // Remotion (in earcut-dashboard/src/video) draws any spec; the server renders the same component.
 
 export type Line = { t: number; end: number; text: string };
+export type VoiceoverLayer = {
+  type: "voiceover";
+  hash: string;
+  voiceId: string;
+  label: "AI voice";
+  start: number;
+  end: number;
+  rate: number;
+  words: Line[]; // timings in the source audio, before playback-rate adjustment
+};
 export type Layer =
   | { id: string; type: "background"; colors: [string, string]; image?: string; zoom: number }
   | { id: string; type: "text"; role: "hook" | "caption" | "reaction" | "story"; text: string; anim: "pop" | "type" | "fade"; position: "top" | "center" | "bottom" }
@@ -22,6 +34,8 @@ export type VideoSpec = {
   style: { accent: string; text: string; bg: [string, string]; filter: "none" | "grain" | "warm" | "mono"; captionPosition: "top" | "center"; pulse: number };
   beats: number[]; // seconds from video start, for beat-synced motion
   scenes: Scene[];
+  voiceover?: VoiceoverLayer; // spans scenes on the video timeline
+  brandPalette?: BrandPalette;
   label: "ai_assisted";
   market?: string;
   source?: { hook: string; caption: string; template: string }; // the post this was built from; a change triggers a new version
@@ -38,6 +52,11 @@ function seeded(seed: string) {
 
 type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[] };
 type PostIn = { template: string; hook: string; caption: string; market?: string };
+
+export function matchesPost(spec: VideoSpec, post: PostIn) {
+  const src = spec.source;
+  return !!src && src.hook === post.hook && src.caption === post.caption && src.template === post.template;
+}
 
 export function buildSpec(song: SongRow, post: PostIn, seed: string): VideoSpec {
   const rnd = seeded(seed);
@@ -93,8 +112,26 @@ async function songRow(owner: string, songId: string): Promise<SongRow | null> {
   return { songId: r.id, title: r.title ?? "Untitled", artist: r.artist ?? "", ...r.analysis };
 }
 
+function applyBrandPalette(spec: VideoSpec, palette: BrandPalette): VideoSpec {
+  const channels = (color: string) => [1, 3, 5].map((at) => Number.parseInt(color.slice(at, at + 2), 16));
+  const mix = (color: string, withValue: number, amount: number) => `#${channels(color)
+    .map((channel) => Math.round(channel + (withValue - channel) * amount).toString(16).padStart(2, "0")).join("")}`;
+  const bg: [string, string] = [mix(palette[0], 0, 0.56), mix(palette[1], 0, 0.56)];
+  const lum = channels(palette[2]).map((v) => ((v / 255 + 0.055) / 1.055) ** 2.4);
+  const contrast = 0.2126 * lum[0] + 0.7152 * lum[1] + 0.0722 * lum[2];
+  const accent = contrast >= 0.24 ? palette[2] : mix(palette[2], 255, 0.58);
+  return {
+    ...spec,
+    brandPalette: palette,
+    style: { ...spec.style, bg, accent },
+    scenes: spec.scenes.map((scene) => ({
+      ...scene, layers: scene.layers.map((layer) => layer.type === "background" ? { ...layer, colors: bg } : layer),
+    })),
+  };
+}
+
 // One video per planned post (idempotent): returns the existing one if already made.
-export async function videoForPost(owner: string, planId: string, market: string, index: number) {
+export async function videoForPost(owner: string, planId: string, market: string, index: number): Promise<Awaited<ReturnType<typeof getVideo>>> {
   const plan = await getPlan(owner, planId);
   if (!plan) throw new UserError("plan not found");
   if (!plan.songId) throw new UserError("this plan has no uploaded song, so there is no audio to cut");
@@ -103,39 +140,56 @@ export async function videoForPost(owner: string, planId: string, market: string
   if (!post) throw new UserError("post not found");
   const song = await songRow(owner, plan.songId);
   if (!song) throw new UserError("song not found");
+  const palette = (await findBrandKit(owner, plan.song.artist))?.palette;
+  const build = () => {
+    const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`);
+    return palette ? applyBrandPalette(spec, palette) : spec;
+  };
   const [existing] = await db()`select id from videos where plan_id = ${planId} and market = ${market} and post_index = ${index} and owner_id = ${owner}`;
-  if (existing) {
-    const v = await getVideo(owner, existing.id);
-    const src = v?.spec.source;
-    if (v && src && src.hook === post.hook && src.caption === post.caption && src.template === post.template) return v;
-    // post changed since the video was built: store a new version, keep the old ones for undo/compare
-    const spec = buildSpec(song, { template: post.template, hook: post.hook, caption: post.caption, market }, `${planId}:${market}:${index}`);
-    const version = (v?.version ?? 0) + 1;
-    spec.version = version;
-    await db().begin(async (tx) => {
-      await tx`insert into video_versions (video_id, version, spec) values (${existing.id}, ${version}, ${tx.json(spec as never)})`;
-      await tx`update videos set current_version = ${version}, template = ${post.template}, status = case when status in ('queued','rendering') then status else 'draft' end where id = ${existing.id}`;
+  if (!existing) {
+    const id = randomUUID();
+    const created = await db().begin(async (tx) => {
+      const [row] = await tx`insert into videos (id, owner_id, song_id, plan_id, market, post_index, template)
+        values (${id}, ${owner}, ${song.songId}, ${planId}, ${market}, ${index}, ${post.template})
+        on conflict (plan_id, market, post_index) where plan_id is not null do nothing returning id`;
+      if (!row) return false;
+      await tx`insert into video_versions (video_id, version, spec) values (${id}, 1, ${tx.json(build() as never)})`;
+      return true;
     });
-    return getVideo(owner, existing.id);
+    return created ? getVideo(owner, id) : videoForPost(owner, planId, market, index);
   }
-  const id = randomUUID();
-  const spec = buildSpec(song, { template: post.template, hook: post.hook, caption: post.caption, market }, `${planId}:${market}:${index}`);
-  await db().begin(async (tx) => {
-    await tx`insert into videos (id, owner_id, song_id, plan_id, market, post_index, template) values (${id}, ${owner}, ${song.songId}, ${planId}, ${market}, ${index}, ${post.template})`;
-    await tx`insert into video_versions (video_id, version, spec) values (${id}, 1, ${tx.json(spec as never)})`;
+  const v = await getVideo(owner, existing.id);
+  if (!v) return v;
+  const samePost = matchesPost(v.spec, post);
+  if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
+  // Changing only the palette keeps edited text, scenes, and narration intact.
+  const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : build();
+  const saved = await saveVideoVersion(owner, v.videoId, v.version, updated);
+  return saved ? getVideo(owner, v.videoId) : videoForPost(owner, planId, market, index);
+}
+
+export async function saveVideoVersion(owner: string, id: string, expected: number, spec: VideoSpec) {
+  const version = expected + 1;
+  return db().begin(async (tx) => {
+    const [row] = await tx`update videos set current_version = ${version}, template = ${spec.template},
+      status = case when status in ('queued','rendering') then status else 'draft' end, error = null
+      where id = ${id} and owner_id = ${owner} and current_version = ${expected} returning id`;
+    if (!row) return false;
+    await tx`insert into video_versions (video_id, version, spec) values (${id}, ${version}, ${tx.json({ ...spec, version } as never)})`;
+    return true;
   });
-  return getVideo(owner, id);
 }
 
 export async function getVideo(owner: string, id: string) {
   if (!isId(id)) return null;
   const [v] = await db()`select v.*, vv.spec from videos v join video_versions vv on vv.video_id = v.id and vv.version = v.current_version where v.id = ${id} and v.owner_id = ${owner}`;
   if (!v) return null;
+  const spec = v.spec as VideoSpec;
   return {
-    videoId: v.id, planId: v.plan_id, market: v.market, index: v.post_index, template: v.template,
+    videoId: v.id as string, planId: v.plan_id as string, market: v.market as string, index: v.post_index as number, template: v.template as string,
     status: v.status as string, error: v.error as string | null, version: v.current_version as number,
     renderedVersion: v.rendered_version as number | null, file: v.file as string | null,
-    spec: v.spec as VideoSpec, audioUrl: signedAudioUrl(v.song_id),
+    spec, ...videoAudioLinks(spec),
   };
 }
 
@@ -146,17 +200,9 @@ export async function listVideos(owner: string, planId?: string) {
   return (await Promise.all(rows.map((r) => getVideo(owner, r.id)))).filter(Boolean);
 }
 
-// ---- Signed media links: players and the renderer can't send our auth header ----
-const SECRET = process.env.SESSION_SECRET ?? "";
-const PUBLIC_URL = process.env.PUBLIC_API_URL ?? "https://api.earcut.com";
-const sign = (songId: string, exp: number) => createHmac("sha256", SECRET).update(`audio:${songId}:${exp}`).digest("base64url");
-
-export function signedAudioUrl(songId: string, ttlSec = 6 * 3600, base = PUBLIC_URL) {
-  const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  return `${base}/media/audio/${songId}?exp=${exp}&sig=${sign(songId, exp)}`;
-}
-export function verifyAudio(songId: string, exp: string | undefined, sig: string | undefined) {
-  if (!SECRET || !isId(songId) || !exp || !sig || Number(exp) < Date.now() / 1000) return false;
-  const a = Buffer.from(sign(songId, Number(exp))), b = Buffer.from(sig);
-  return a.length === b.length && timingSafeEqual(a, b);
+export function videoAudioLinks(spec: VideoSpec, ttlSec = 6 * 3600, base?: string) {
+  return {
+    audioUrl: signedLink("audio", spec.song.songId, ttlSec, base),
+    voiceoverUrl: spec.voiceover && signedLink("voiceover", spec.voiceover.hash, ttlSec, base),
+  };
 }

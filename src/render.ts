@@ -1,9 +1,8 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { db } from "./db.js";
-import { getVideo, signedAudioUrl } from "./video.js";
-import { isId } from "./store.js";
+import { getVideo, videoAudioLinks } from "./video.js";
 
 // Server-side MP4 rendering with Remotion. The composition is the same bundle the dashboard ships
 // (app.earcut.com/remotion/), so preview and render are pixel-identical.
@@ -24,7 +23,9 @@ export async function enqueueRender(owner: string, videoId: string) {
   const v = await getVideo(owner, videoId);
   if (!v) return null;
   if (v.status === "rendering" || v.status === "queued") return v;
-  await db()`update videos set status = 'queued', error = null where id = ${videoId}`;
+  const [queued] = await db()`update videos set status = 'queued', error = null
+    where id = ${videoId} and status not in ('queued','rendering') returning id`;
+  if (!queued) return getVideo(owner, videoId);
   if (!queue.includes(videoId)) queue.push(videoId);
   void pump();
   return { ...v, status: "queued" };
@@ -61,37 +62,28 @@ async function renderOne(id: string) {
   await db()`update videos set status = 'rendering' where id = ${id}`;
   progress.set(id, 0);
   const { renderMedia, selectComposition } = await import("@remotion/renderer");
-  // renderer fetches the song from this same server, no round trip through the internet
-  const inputProps = { spec: v.spec, audioUrl: signedAudioUrl(v.spec.song.songId, 3600, `http://localhost:${PORT}`) };
+  // The renderer fetches both audio tracks directly from this process.
+  const inputProps = { spec: v.spec, ...videoAudioLinks(v.spec, 3600, `http://localhost:${PORT}`) };
   const composition = await selectComposition({ serveUrl: SERVE_URL, id: "EarcutVideo", inputProps, timeoutInMilliseconds: 120_000 });
   await mkdir(OUT_DIR, { recursive: true });
   const file = path.join(OUT_DIR, `${id}-v${v.version}.mp4`);
+  const temporary = path.join(OUT_DIR, `${id}-${randomUUID()}.tmp.mp4`);
   const started = Date.now();
-  await renderMedia({
-    composition, serveUrl: SERVE_URL, codec: "h264", outputLocation: file, inputProps,
-    concurrency: CONCURRENCY, timeoutInMilliseconds: 120_000, crf: 20, audioCodec: "aac",
-    chromiumOptions: { gl: "swangle" },
-    onProgress: ({ progress: p }) => progress.set(id, Math.round(p * 100)),
-  });
-  // remove older renders of this video
+  try {
+    await renderMedia({
+      composition, serveUrl: SERVE_URL, codec: "h264", outputLocation: temporary, inputProps,
+      concurrency: CONCURRENCY, timeoutInMilliseconds: 120_000, crf: 20, audioCodec: "aac",
+      chromiumOptions: { gl: "swangle" },
+      onProgress: ({ progress: p }) => progress.set(id, Math.round(p * 100)),
+    });
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
   const [prev] = await db()`select file from videos where id = ${id}`;
-  if (prev?.file && prev.file !== file) await rm(prev.file, { force: true });
-  await db()`update videos set status = 'ready', file = ${file}, rendered_version = ${v.version}, error = null where id = ${id}`;
+  await db()`update videos set status = case when current_version = ${v.version} then 'ready' else 'draft' end,
+    file = ${file}, rendered_version = ${v.version}, error = null where id = ${id}`;
+  if (prev?.file && prev.file !== file) await rm(prev.file, { force: true }).catch(() => console.warn("Could not remove previous render", id));
   console.log(`rendered ${id} v${v.version} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 }
-
-// ---- Signed MP4 links (download buttons, zip, sharing with approvers later) ----
-const SECRET = process.env.SESSION_SECRET ?? "";
-const PUBLIC_URL = process.env.PUBLIC_API_URL ?? "https://api.earcut.com";
-const sign = (kind: string, id: string, exp: number) => createHmac("sha256", SECRET).update(`${kind}:${id}:${exp}`).digest("base64url");
-
-export function signedLink(kind: "video" | "pack", id: string, ttlSec = 24 * 3600) {
-  const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  return `${PUBLIC_URL}/media/${kind}/${id}?exp=${exp}&sig=${sign(kind, id, exp)}`;
-}
-export function verifyLink(kind: "video" | "pack", id: string, exp?: string, sig?: string) {
-  if (!SECRET || !isId(id) || !exp || !sig || Number(exp) < Date.now() / 1000) return false;
-  const a = Buffer.from(sign(kind, id, Number(exp))), b = Buffer.from(sig);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-export async function fileSize(f: string) { try { return (await stat(f)).size; } catch { return 0; } }

@@ -8,8 +8,13 @@ import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth
 import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, updatePlan, UserError } from "./store.js";
 import { agentRoutes } from "./agent.js";
-import { getVideo, listVideos, verifyAudio, videoForPost } from "./video.js";
-import { enqueueRender, fileSize, renderProgress, resumeRenders, signedLink, verifyLink } from "./render.js";
+import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
+import { editVideoText, videoTextPatch } from "./video-text.js";
+import { enqueueRender, renderProgress, resumeRenders } from "./render.js";
+import { fileSize, serveAudio, signedLink, verifyLink } from "./media.js";
+import { addVoiceover, voiceoverEnabled, VoiceoverError } from "./voiceover.js";
+import { deliverRegistrations, telegramConfigured } from "./telegram.js";
+import { brandInput, brandSource, inspectBrand, listBrandKits, saveBrandKit } from "./brand.js";
 import { ZipArchive } from "archiver";
 import { execFile } from "node:child_process";
 
@@ -26,7 +31,7 @@ function readFileTags(file: string, name: string): Promise<{ title?: string; art
 }
 import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -78,7 +83,10 @@ app.post("/auth/google", async (c) => {
   if (!credential) return c.json({ error: "credential is required" }, 400);
   try {
     const result = await signInWithGoogle(credential);
-    await upsertUser(result.user);
+    const notify = telegramConfigured();
+    const created = await upsertUser(result.user, notify);
+    knownUsers.add(result.user.sub);
+    if (created && notify) void deliverRegistrations();
     return c.json(result);
   } catch (err) {
     return c.json({ error: (err as Error).message }, authConfigured() ? 401 : 503);
@@ -86,6 +94,27 @@ app.post("/auth/google", async (c) => {
 });
 
 app.get("/auth/me", (c) => c.json({ user: c.get("user") }));
+
+app.get("/brand-kits", async (c) => c.json({ kits: await listBrandKits(c.get("user").sub) }));
+
+app.post("/brand-kits/analyze", async (c) => {
+  const request = brandSource.safeParse(await c.req.json().catch(() => null));
+  if (!request.success) return c.json({ error: "Enter an artist name and a public website URL." }, 400);
+  try {
+    const draft = await inspectBrand(request.data);
+    if (draft) return c.json({ ...request.data, ...draft });
+    return c.json({ error: "There wasn’t enough readable content on that page. Try an About page or fill in the kit below." }, 422);
+  } catch (error) {
+    if (error instanceof Anthropic.RateLimitError) return c.json({ error: "Website analysis is busy. Try again shortly." }, 429);
+    return c.json({ error: "Couldn’t read this website. Try another public page or fill in the kit below." }, 502);
+  }
+});
+
+app.post("/brand-kits", async (c) => {
+  const request = brandInput.safeParse(await c.req.json().catch(() => null));
+  if (!request.success) return c.json({ error: "Enter the artist, website, three colors, and caption voice." }, 400);
+  return c.json(await saveBrandKit(c.get("user").sub, request.data));
+});
 
 // POST /hooks  { artist, title, genre?, lyrics?, template, count? } -> { hooks: Hook[] }
 app.post("/hooks", async (c) => {
@@ -206,7 +235,10 @@ app.route("/agent", agentRoutes);
 app.post("/videos", async (c) => {
   const b = (await c.req.json().catch(() => ({}))) as { planId?: string; market?: string; index?: number };
   if (!b.planId || !b.market || b.index === undefined) return c.json({ error: "planId, market and index are required" }, 400);
-  try { return c.json(await videoForPost(c.get("user").sub, b.planId, b.market, Number(b.index))); }
+  try {
+    const video = await videoForPost(c.get("user").sub, b.planId, b.market, Number(b.index));
+    return video ? c.json(present(video)) : c.json({ error: "video not found" }, 404);
+  }
   catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
 });
 // Never expose server paths; add progress and a signed download link when the MP4 is current.
@@ -215,10 +247,51 @@ function present<T extends { videoId: string; file: string | null; status: strin
   const fresh = !!file && v.status === "ready" && v.renderedVersion === v.version;
   return { ...rest, progress: renderProgress(v.videoId) ?? null, downloadUrl: fresh ? signedLink("video", v.videoId) : null, stale: !!file && v.renderedVersion !== v.version };
 }
-app.get("/videos", async (c) => c.json({ videos: (await listVideos(c.get("user").sub, c.req.query("planId"))).map((v) => present(v!)) }));
+app.get("/videos", async (c) => c.json({
+  videos: (await listVideos(c.get("user").sub, c.req.query("planId"))).map((v) => present(v!)),
+  voiceoverEnabled: voiceoverEnabled(),
+}));
 app.get("/videos/:id", async (c) => {
   const v = await getVideo(c.get("user").sub, c.req.param("id"));
   return v ? c.json(present(v)) : c.json({ error: "video not found" }, 404);
+});
+app.patch("/videos/:id/text", async (c) => {
+  const owner = c.get("user").sub;
+  const video = await getVideo(owner, c.req.param("id"));
+  if (!video) return c.json({ error: "video not found" }, 404);
+  const patch = videoTextPatch.safeParse(await c.req.json().catch(() => null));
+  if (!patch.success) return c.json({ error: "Send a video version and text edits of 1–500 characters each." }, 400);
+  const { version, edits } = patch.data;
+  const conflict = "This video was updated. Reopen the editor to see the latest version.";
+  if (video.version !== version) return c.json({ error: conflict }, 409);
+  try {
+    const spec = editVideoText(video.spec, edits);
+    if (spec === video.spec) return c.json(present(video));
+    if (!await saveVideoVersion(owner, video.videoId, version, spec)) return c.json({ error: conflict }, 409);
+    const updated = await getVideo(owner, video.videoId);
+    return updated ? c.json(present(updated)) : c.json({ error: "video not found" }, 404);
+  } catch (err) {
+    if (err instanceof UserError) return c.json({ error: err.message }, 400);
+    throw err;
+  }
+});
+app.post("/videos/:id/voiceover", async (c) => {
+  const owner = c.get("user").sub;
+  const video = await getVideo(owner, c.req.param("id"));
+  if (!video) return c.json({ error: "video not found" }, 404);
+  const raw = await c.req.text();
+  const body: unknown = raw ? await c.req.json().catch(() => null) : {};
+  if (!body || typeof body !== "object" || Array.isArray(body) || ("voiceId" in body && typeof body.voiceId !== "string")) {
+    return c.json({ error: "Expected a JSON object with an optional voiceId string." }, 400);
+  }
+  try {
+    const voiced = await addVoiceover(owner, video, (body as { voiceId?: string }).voiceId);
+    return voiced ? c.json(present(voiced)) : c.json({ error: "video not found" }, 404);
+  } catch (err) {
+    if (err instanceof VoiceoverError) return c.json({ error: err.message }, err.status);
+    console.error("voiceover failed", video.videoId, err);
+    return c.json({ error: "Could not save the voiceover. Try again." }, 500);
+  }
 });
 // Render to MP4 (queued; poll GET /videos/:id for status and progress)
 app.post("/videos/:id/render", async (c) => {
@@ -274,22 +347,28 @@ app.get("/media/pack/:id", async (c) => {
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
 app.get("/media/audio/:songId", async (c) => {
   const id = c.req.param("songId");
-  if (!verifyAudio(id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
+  if (!verifyLink("audio", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
   const [r] = await db()`select file from songs where id = ${id}`;
   if (!r) return c.json({ error: "not found" }, 404);
-  const { size } = await stat(r.file);
-  const type = r.file.endsWith(".wav") ? "audio/wav" : r.file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
-  const m = /bytes=(\d*)-(\d*)/.exec(c.req.header("range") ?? "");
-  const headers: Record<string, string> = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=3600" };
-  if (m) {
-    const start = m[1] ? Number(m[1]) : 0, end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-    return new Response(Readable.toWeb(createReadStream(r.file, { start, end })) as ReadableStream, { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1) } });
-  }
-  return new Response(Readable.toWeb(createReadStream(r.file)) as ReadableStream, { headers: { ...headers, "content-length": String(size) } });
+  return serveAudio(r.file, c.req.header("range"));
+});
+app.get("/media/voiceover/:hash", async (c) => {
+  const hash = c.req.param("hash");
+  if (!verifyLink("voiceover", hash, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
+  const [r] = await db()`select file from voiceovers where hash = ${hash}`;
+  if (!r) return c.json({ error: "not found" }, 404);
+  return serveAudio(r.file, c.req.header("range"));
 });
 
 app.post("/pack", (c) => c.json({ error: "not implemented yet" }, 501));
 app.post("/render", (c) => c.json({ error: "not implemented yet" }, 501));
 
 const port = Number(process.env.PORT ?? 8787);
-serve({ fetch: app.fetch, port }, () => { console.log(`earcut-be on http://localhost:${port}`); void resumeRenders(); });
+serve({ fetch: app.fetch, port }, () => {
+  console.log(`earcut-be on http://localhost:${port}`);
+  void resumeRenders();
+  if (telegramConfigured()) {
+    void deliverRegistrations();
+    setInterval(() => void deliverRegistrations(), 15_000).unref();
+  }
+});

@@ -25,6 +25,13 @@ export async function migrate() {
       last_login_at timestamptz not null default now()
     )`;
   await sql`
+    create table if not exists registration_notifications (
+      user_id text primary key references users(id) on delete cascade,
+      registered_at timestamptz not null,
+      next_attempt_at timestamptz not null default now(),
+      attempts integer not null default 0
+    )`;
+  await sql`
     create table if not exists songs (
       id uuid primary key,
       owner_id text references users(id) on delete cascade,
@@ -78,6 +85,15 @@ export async function migrate() {
       primary key (video_id, version)
     )`;
   await sql`
+    create table if not exists voiceovers (
+      hash text primary key,
+      language text not null,
+      voice_id text not null,
+      file text not null,
+      words jsonb not null,
+      created_at timestamptz not null default now()
+    )`;
+  await sql`
     create table if not exists approvals (
       token text primary key,            -- random 128-bit, bearer secret
       owner_id text not null references users(id) on delete cascade,
@@ -99,6 +115,7 @@ export async function migrate() {
   await sql`create index if not exists chats_owner on chats(owner_id, updated_at desc)`;
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
+  await sql`create unique index if not exists brand_kits_owner_artist on brand_kits(owner_id, lower(artist))`;
   await sql`alter table videos add column if not exists plan_id uuid references plans(id) on delete cascade`;
   await sql`alter table videos add column if not exists market text`;
   await sql`alter table videos add column if not exists post_index int`;
@@ -109,8 +126,16 @@ export async function migrate() {
   await sql`create index if not exists videos_owner on videos(owner_id, created_at desc)`;
 }
 
-export async function upsertUser(u: User) {
-  await db()`
-    insert into users (id, email, name, picture) values (${u.sub}, ${u.email}, ${u.name ?? null}, ${u.picture ?? null})
-    on conflict (id) do update set email = excluded.email, name = excluded.name, picture = excluded.picture, last_login_at = now()`;
+export async function upsertUser(u: User, notifyRegistration = false) {
+  return db().begin(async (tx) => {
+    const [created] = await tx`
+      insert into users (id, email, name, picture) values (${u.sub}, ${u.email}, ${u.name ?? null}, ${u.picture ?? null})
+      on conflict (id) do nothing returning created_at`;
+    if (created) {
+      if (notifyRegistration) await tx`insert into registration_notifications (user_id, registered_at) values (${u.sub}, ${created.created_at})`;
+      return true;
+    }
+    await tx`update users set email = ${u.email}, name = ${u.name ?? null}, picture = ${u.picture ?? null}, last_login_at = now() where id = ${u.sub}`;
+    return false;
+  });
 }
