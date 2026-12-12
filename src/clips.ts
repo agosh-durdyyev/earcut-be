@@ -69,7 +69,7 @@ export async function splitMusicVideo(input: string, audioOut: string): Promise<
   await mkdir(USER_CLIP_DIR, { recursive: true });
   const id = randomUUID();
   const out = userClipFile(id);
-  await run("ffmpeg", ["-v", "error", "-y", "-i", input, "-t", "600",
+  await run("ffmpeg", ["-v", "error", "-y", "-i", input, "-t", "1200",
     "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30",
     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", out], { timeout: 600_000 });
   const { stdout } = await run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out], { timeout: 10_000 });

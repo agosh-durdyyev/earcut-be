@@ -1,3 +1,4 @@
+import { timeLyrics } from "./analyze.js";
 import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { getPlan, isId, UserError } from "./store.js";
@@ -57,7 +58,7 @@ function seeded(seed: string) {
   return () => ((h = (h * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean; video?: { src: string; duration: number } };
+type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean; video?: { src: string; duration: number }; highlights?: { start: number; end: number }[]; lrc?: string };
 type PostIn = { template: string; hook: string; caption: string; market?: string };
 
 export function matchesPost(spec: VideoSpec, post: PostIn) {
@@ -207,8 +208,16 @@ export async function videoForPost(owner: string, planId: string, market: string
   const m = plan.markets.find((x) => x.market === market);
   const post = m?.posts[index];
   if (!post) throw new UserError("post not found");
-  const song = await songRow(owner, plan.songId);
-  if (!song) throw new UserError("song not found");
+  const loaded = await songRow(owner, plan.songId);
+  if (!loaded) throw new UserError("song not found");
+  // Video 1 of each language uses the chosen hook; the others use the song's other highlights, so a plan
+  // shows different moments (essential for long live sets).
+  const windows = [loaded.hook, ...(loaded.highlights ?? [])];
+  const w = windows[index % windows.length];
+  const song: SongRow = w === loaded.hook ? loaded : {
+    ...loaded, hook: w,
+    lyrics: loaded.lrc ? timeLyrics(loaded.lrc, w, loaded.bars) : loaded.lyrics.filter((l) => l.end > w.start && l.t < w.end),
+  };
   const palette = (await findBrandKit(owner, plan.song.artist))?.palette;
   const direction = plan.direction;
   let pools: Clip[][] | undefined;

@@ -15,6 +15,7 @@ export type Analysis = {
   beats: number[]; // seconds
   bars: number[]; // seconds, every 4th beat
   hook: { start: number; end: number; score: number };
+  highlights?: { start: number; end: number; score: number }[]; // other strong moments, so each video can use a different one
   lyrics: LyricLine[];
   peaks: number[]; // 0..1, for drawing the waveform
 };
@@ -151,6 +152,32 @@ function findHook(rms: Float32Array, bars: number[], durationSec: number, length
   return { start: +best.start.toFixed(3), end: +best.end.toFixed(3), score: +best.score.toFixed(3) };
 }
 
+// The strongest moments that don't overlap the hook or each other: loud sections, with a bonus when the
+// energy jumps at the start (a drop, a chorus kicking in, the crowd going up). Long sets give many.
+function findHighlights(rms: Float32Array, bars: number[], durationSec: number, lengthSec: number, hook: { start: number; end: number }, max = 8) {
+  const prefix = new Float64Array(rms.length + 1);
+  for (let i = 0; i < rms.length; i++) prefix[i + 1] = prefix[i] + rms[i];
+  const mean = (a: number, b: number) => {
+    const i = Math.max(0, Math.floor(a * FPS)), j = Math.min(rms.length, Math.floor(b * FPS));
+    return j > i ? (prefix[j] - prefix[i]) / (j - i) : 0;
+  };
+  const songMean = mean(0, durationSec) || 1;
+  const len = Math.min(lengthSec, durationSec);
+  const candidates = (bars.length ? bars : Array.from({ length: Math.floor(durationSec) }, (_, i) => i)).filter((s) => s + len <= durationSec);
+  const scored = candidates.map((start) => ({
+    start, end: start + len,
+    score: mean(start, start + len) / songMean + 0.6 * Math.max(0, mean(start, start + 3) - mean(start - 3, start)) / songMean,
+  })).sort((a, b) => b.score - a.score);
+  const picked: { start: number; end: number; score: number }[] = [];
+  const clash = (w: { start: number; end: number }) => w.start < hook.end + 2 && w.end > hook.start - 2 || picked.some((p) => w.start < p.end + 2 && w.end > p.start - 2);
+  const floor = (scored[0]?.score ?? 0) * 0.75;
+  for (const w of scored) {
+    if (picked.length >= max || w.score < floor) break;
+    if (!clash(w)) picked.push({ start: +w.start.toFixed(3), end: +w.end.toFixed(3), score: +w.score.toFixed(3) });
+  }
+  return picked.sort((a, b) => a.start - b.start);
+}
+
 // LRC: "[01:02.50] line" (several stamps per line allowed). Metadata tags like [ar:...] are skipped.
 export function lrcLines(text: string): { t: number; text: string }[] {
   const out: { t: number; text: string }[] = [];
@@ -214,12 +241,14 @@ export async function analyzeSong(file: string, opts: { lyrics?: string; hookLen
   const { bpm, beats } = beatGrid(env, rough, durationSec);
   const bars = beats.filter((_, i) => i % 4 === 0);
   const hook = findHook(rms, bars, durationSec, opts.hookLengthSec ?? 15);
+  const highlights = findHighlights(rms, bars, durationSec, opts.hookLengthSec ?? 15, hook);
   return {
     durationSec,
     bpm: +bpm.toFixed(1),
     beats,
     bars,
     hook,
+    highlights,
     lyrics: timeLyrics(opts.lyrics, hook, bars),
     ...(lrcLines(opts.lyrics ?? "").length >= 2 ? { lrc: opts.lyrics!.slice(0, 50_000) } : {}),
     peaks: waveformPeaks(pcm),
