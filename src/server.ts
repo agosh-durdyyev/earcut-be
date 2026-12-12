@@ -486,7 +486,10 @@ app.get("/media/pack/:id", async (c) => {
   const credits = new Map<string, string>();
   for (const v of vids) for (const cr of (v.credits ?? []) as { author: string; page: string }[]) credits.set(cr.page, cr.author);
   const readme = ["Made with Earcut. Hooks, captions, edits and any voice are AI-assisted: when you post, turn on the platform's AI-generated content label (TikTok: 'AI-generated content'; Instagram: 'AI info'; YouTube: 'Altered or synthetic content'). Captions and times are suggestions: review before posting."];
-  if (credits.size) readme.push("", "Stock footage from Pexels (pexels.com), free to use. Thanks to:", ...[...credits].map(([page, author]) => `- ${author}: ${page}`));
+  if (credits.size) readme.push("", "Footage credits (licence as stated on each source page: Wikimedia Commons, Pixabay or Pexels):", ...[...credits].map(([page, author]) => `- ${author}: ${page}`));
+  const deal = (data as { deal?: { brand: string; product: string } }).deal;
+  if (deal) readme.push("", `Paid partnership with ${deal.brand} (${deal.product}). When you post, also switch on the platform's paid partnership / branded content setting. Captions include #ad.`);
+  readme.push("", "Some shots may be AI-generated (Google Veo via fal.ai) from the song's lyrics.");
   zip.append(readme.join("\n") + "\n", { name: "README.txt" });
   void zip.finalize();
   const slug = `${plan.artist ?? "earcut"}-${plan.title ?? "release"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
