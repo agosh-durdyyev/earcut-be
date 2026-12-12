@@ -9,6 +9,7 @@ const FPS = SR / HOP;
 
 export type LyricLine = { t: number; end: number; text: string };
 export type Analysis = {
+  lrc?: string; // the original timed lyrics, so moving the hook re-picks lines with real timings
   durationSec: number;
   bpm: number;
   beats: number[]; // seconds
@@ -150,8 +151,28 @@ function findHook(rms: Float32Array, bars: number[], durationSec: number, length
   return { start: +best.start.toFixed(3), end: +best.end.toFixed(3), score: +best.score.toFixed(3) };
 }
 
+// LRC: "[01:02.50] line" (several stamps per line allowed). Metadata tags like [ar:...] are skipped.
+export function lrcLines(text: string): { t: number; text: string }[] {
+  const out: { t: number; text: string }[] = [];
+  for (const row of text.split(/\r?\n/)) {
+    const stamps = [...row.matchAll(/\[(\d{1,2}):(\d{2}(?:[.:]\d{1,3})?)\]/g)];
+    if (!stamps.length) continue;
+    const words = row.replace(/\[[^\]]*\]/g, "").replace(/<\d+:\d+(?:\.\d+)?>/g, "").trim();
+    for (const m of stamps) out.push({ t: Number(m[1]) * 60 + Number(m[2].replace(":", ".")), text: words });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
 // Spread lyric lines across the hook window, each starting on a bar line.
 export function timeLyrics(text: string | undefined, hook: { start: number; end: number }, bars: number[]): LyricLine[] {
+  const synced = lrcLines(text ?? "");
+  if (synced.length >= 2) {
+    // Real timings from an .lrc file: keep the lines sung during the hook.
+    return synced.flatMap((l, i) => {
+      const end = Math.min(synced[i + 1]?.t ?? l.t + 4, l.t + 8);
+      return end > hook.start && l.t < hook.end && l.text ? [{ t: +l.t.toFixed(3), end: +end.toFixed(3), text: l.text }] : [];
+    });
+  }
   const lines = (text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return [];
   const slots = bars.filter((b) => b >= hook.start - 0.01 && b < hook.end);
@@ -200,6 +221,7 @@ export async function analyzeSong(file: string, opts: { lyrics?: string; hookLen
     bars,
     hook,
     lyrics: timeLyrics(opts.lyrics, hook, bars),
+    ...(lrcLines(opts.lyrics ?? "").length >= 2 ? { lrc: opts.lyrics!.slice(0, 50_000) } : {}),
     peaks: waveformPeaks(pcm),
   };
 }

@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
-import { analyzeSong, timeLyrics, type Analysis } from "./analyze.js";
+import { analyzeSong, lrcLines, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
 import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
@@ -218,7 +218,8 @@ app.patch("/songs/:id", async (c) => {
     song.hook = { start, end, score: song.hook.score };
   }
   if (body.hook || body.lyrics !== undefined) {
-    const text = body.lyrics ?? song.lyrics.map((l) => l.text).join("\n");
+    if (body.lyrics !== undefined) song.lrc = lrcLines(body.lyrics).length >= 2 ? body.lyrics.slice(0, 50_000) : undefined;
+    const text = body.lyrics ?? song.lrc ?? song.lyrics.map((l) => l.text).join("\n");
     song.lyrics = timeLyrics(text, song.hook, song.bars);
   }
   await saveSongAnalysis(song);
