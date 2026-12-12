@@ -42,12 +42,12 @@ export async function listOffers(userId: string) {
     const myApp = apps.find((a) => a.offer_id === r.id && a.artist_id === userId);
     return {
       offerId: r.id, deal: r.deal, details: r.details ?? {}, budget: r.budget, amount: r.amount === null ? null : Number(r.amount), currency: r.currency,
-      status: r.status, brandName: r.brand_name ?? "Brand", mine, bid: !!r.target_user, targetName: r.target_name ?? null,
+      status: r.status, brandName: r.brand_name ?? "Brand", mine, bid: !!r.target_user, targetName: r.target_name ?? null, targetUser: mine ? r.target_user : null, acceptedBy: mine ? r.accepted_by : null,
       acceptedName: r.accepted_name ?? null, acceptedByMe: r.accepted_by === userId, planId: r.accepted_by === userId ? r.plan_id : null,
       invoice: r.status === "accepted" && (mine || r.accepted_by === userId),
       campaign: r.campaign ?? null, artistPaidAt: r.artist_paid_at ?? null,
       myApplication: myApp ? { status: myApp.status, note: myApp.note } : null,
-      applications: mine ? apps.filter((a) => a.offer_id === r.id).map((a) => ({ applicationId: a.id, artistName: a.artist_name, songTitle: a.song_title, note: a.note, status: a.status })) : [],
+      applications: mine ? apps.filter((a) => a.offer_id === r.id).map((a) => ({ applicationId: a.id, artistId: a.artist_id, artistName: a.artist_name, songTitle: a.song_title, note: a.note, status: a.status })) : [],
       createdAt: r.created_at,
     };
   });

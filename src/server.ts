@@ -6,6 +6,7 @@ import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
 import { getProfiles, profileFor, saveProfile } from "./profile.js";
+import { listThreads, migrateMessages, readThread, sendMessage, unreadCount } from "./messages.js";
 import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists, recordArtistPayment } from "./offers.js";
 import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
@@ -50,6 +51,7 @@ import { Readable } from "node:stream";
 const UPLOADS = join(process.cwd(), "uploads");
 await mkdir(UPLOADS, { recursive: true });
 await migrate();
+await migrateMessages();
 
 type Song = Analysis & { songId: string; file: string; title?: string; artist?: string; createdAt?: string; lyricsFrom?: string; revision?: string };
 const isId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
@@ -139,6 +141,25 @@ app.put("/profile/:role", async (c) => {
   if (role !== "artist" && role !== "brand") return c.json({ error: "not found" }, 404);
   const r = await saveProfile(c.get("user").sub, role, await c.req.json().catch(() => ({})));
   return "error" in r ? c.json(r, 400) : c.json(r);
+});
+
+// Inbox: one thread per (offer, artist). GET /threads, GET /threads/unread, GET|POST /threads/:offerId/:artistId.
+const isUserId = (id: string) => /^[\w.-]{1,128}$/.test(id);
+app.get("/threads", async (c) => c.json({ threads: await listThreads(c.get("user").sub) }));
+app.get("/threads/unread", async (c) => c.json({ unread: await unreadCount(c.get("user").sub) }));
+app.get("/threads/:offerId/:artistId", async (c) => {
+  const { offerId } = c.req.param();
+  const artistId = c.req.param("artistId") === "me" ? c.get("user").sub : c.req.param("artistId");
+  const t = isId(offerId) && isUserId(artistId) ? await readThread(c.get("user").sub, offerId, artistId) : null;
+  return t ? c.json(t) : c.json({ error: "conversation not found" }, 404);
+});
+app.post("/threads/:offerId/:artistId", async (c) => {
+  const { offerId } = c.req.param();
+  const artistId = c.req.param("artistId") === "me" ? c.get("user").sub : c.req.param("artistId");
+  if (!isId(offerId) || !isUserId(artistId)) return c.json({ error: "conversation not found" }, 404);
+  const { body } = (await c.req.json().catch(() => ({}))) as { body?: unknown };
+  try { return c.json({ id: await sendMessage(c.get("user").sub, offerId, artistId, typeof body === "string" ? body : "") }); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
 });
 
 app.patch("/auth/role", async (c) => {
