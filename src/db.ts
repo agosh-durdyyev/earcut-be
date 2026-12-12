@@ -112,10 +112,17 @@ export async function migrate() {
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     )`;
+  await sql`
+    create table if not exists footage_cache (
+      query text primary key,
+      results jsonb not null,
+      fetched_at timestamptz not null default now()
+    )`;
   await sql`create index if not exists chats_owner on chats(owner_id, updated_at desc)`;
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
   await sql`create unique index if not exists brand_kits_owner_artist on brand_kits(owner_id, lower(artist))`;
+  await sql`alter table songs add column if not exists source jsonb`; // where an imported song came from (link, platform, artwork)
   await sql`alter table videos add column if not exists plan_id uuid references plans(id) on delete cascade`;
   await sql`alter table videos add column if not exists market text`;
   await sql`alter table videos add column if not exists post_index int`;

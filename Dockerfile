@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       fonts-noto-color-emoji fonts-noto-core \
  && (apt-get install -y --no-install-recommends libasound2t64 || apt-get install -y --no-install-recommends libasound2) \
  && rm -rf /var/lib/apt/lists/*
+# yt-dlp (standalone build, pinned + checksum) for importing songs from YouTube / SoundCloud links
+ADD --checksum=sha256:767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795 --chmod=755 \
+    https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp_linux /usr/local/bin/yt-dlp
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev

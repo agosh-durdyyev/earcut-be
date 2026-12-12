@@ -6,7 +6,9 @@ import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
 import { db, migrate, upsertUser } from "./db.js";
-import { createPlan, getPlan, listPlans, updatePlan, UserError } from "./store.js";
+import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
+import { footageConfigured } from "./footage.js";
+import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
 import { editVideoText, videoTextPatch } from "./video-text.js";
@@ -31,7 +33,7 @@ function readFileTags(file: string, name: string): Promise<{ title?: string; art
 }
 import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -159,6 +161,38 @@ app.post("/analyze", async (c) => {
   }
 });
 
+// POST /analyze-link { url, rights: true, lyrics?, hookLength? }
+// YouTube / SoundCloud -> song (same shape as /analyze). Spotify -> 422 with { metadata } to prefill an upload.
+app.post("/analyze-link", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { url?: string; rights?: boolean; lyrics?: string; hookLength?: number };
+  try {
+    const { url, platform } = parseLink(String(body.url ?? ""));
+    if (platform === "spotify") {
+      const metadata = await spotifyMeta(url);
+      throw new LinkError("Spotify doesn't allow downloading audio, so we filled in the details. Add the song file to finish.", 422, { metadata, platform });
+    }
+    if (body.rights !== true) throw new LinkError("Confirm that you own or control the rights to this recording.", 400);
+    const songId = randomUUID();
+    const file = join(UPLOADS, songId + ".mp3");
+    const meta = await fetchAudio(url, file);
+    try {
+      const lyrics = (typeof body.lyrics === "string" && body.lyrics.trim()) || meta.lyrics;
+      const analysis = await analyzeSong(file, { lyrics, hookLengthSec: Number(body.hookLength) || undefined });
+      const title = meta.title?.slice(0, 200) || null, artist = meta.artist?.slice(0, 200) || null;
+      const source = { url, platform, artwork: meta.artwork, genre: meta.genre, lyricsFrom: body.lyrics?.trim() ? "user" : meta.lyrics ? "description" : null };
+      await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
+        values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)}, ${db().json(source as never)})`;
+      return c.json({ ...pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }), source });
+    } catch (err) {
+      await rm(file, { force: true });
+      throw err;
+    }
+  } catch (err) {
+    if (err instanceof LinkError) return c.json({ error: err.message, ...(err.details as object | undefined) }, err.status as 400);
+    return c.json({ error: (err as Error).message }, 422);
+  }
+});
+
 app.get("/songs", async (c) => {
   const rows = await db()`select id, title, artist, analysis->'durationSec' as duration, analysis->'bpm' as bpm, created_at
     from songs where owner_id = ${c.get("user").sub} order by created_at desc limit 100`;
@@ -195,16 +229,27 @@ app.get("/songs/:id/audio", async (c) => {
   const type = song.file.endsWith(".wav") ? "audio/wav" : song.file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
   return new Response(Readable.toWeb(createReadStream(song.file)) as ReadableStream, { headers: { "content-type": type } });
 });
-app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES }));
+app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES, footage: footageConfigured() }));
 
 // POST /plan  { songId? | artist+title, genre?, markets: MarketCode[], templates?, postsPerMarket?, releaseDate? }
 app.post("/plan", async (c) => {
-  const body = (await c.req.json()) as Partial<PlanRequest> & { songId?: string; releaseDate?: string };
+  const body = (await c.req.json()) as Partial<PlanRequest> & { songId?: string; releaseDate?: string; brief?: unknown };
   try {
     return c.json(await createPlan(c.get("user").sub, { ...body, markets: (body.markets ?? []) as MarketCode[] }));
   } catch (err) {
     if (err instanceof UserError) return c.json({ error: err.message }, err.message.includes("not found") ? 404 : 400);
     if (err instanceof Anthropic.APIError) return c.json({ error: `Claude API error ${err.status}` }, 502);
+    return c.json({ error: (err as Error).message }, 500);
+  }
+});
+
+// POST /plans/:id/restyle { brief?, fresh? } -> plan with a new creative direction; videos rebuild on next sync
+app.post("/plans/:id/restyle", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { brief?: unknown; fresh?: boolean };
+  try {
+    return c.json(await restylePlan(c.get("user").sub, c.req.param("id"), body));
+  } catch (err) {
+    if (err instanceof UserError) return c.json({ error: err.message }, err.message.includes("not found") ? 404 : 400);
     return c.json({ error: (err as Error).message }, 500);
   }
 });
@@ -326,7 +371,9 @@ app.get("/media/pack/:id", async (c) => {
   if (!verifyLink("pack", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
   const [plan] = await db()`select p.artist, p.title, p.data from plans p where p.id = ${id}`;
   if (!plan) return c.json({ error: "not found" }, 404);
-  const vids = await db()`select file, market, post_index, template from videos where plan_id = ${id} and status = 'ready' and file is not null and rendered_version = current_version order by market, post_index`;
+  const vids = await db()`select v.file, v.market, v.post_index, v.template, vv.spec->'credits' as credits from videos v
+    join video_versions vv on vv.video_id = v.id and vv.version = v.current_version
+    where v.plan_id = ${id} and v.status = 'ready' and v.file is not null and v.rendered_version = v.current_version order by v.market, v.post_index`;
   const zip = new ZipArchive({ store: true }); // MP4s don't compress further
   const lines = ["market,post,day,time,template,hook,caption,file"];
   const data = plan.data as { markets: { market: string; posts: { day: number; time: string; template: string; hook: string; caption: string }[] }[] };
@@ -338,7 +385,11 @@ app.get("/media/pack/:id", async (c) => {
     lines.push([v.market, v.post_index + 1, p?.day, p?.time, v.template, p?.hook, p?.caption, name].map(csv).join(","));
   }
   zip.append(lines.join("\n") + "\n", { name: "schedule.csv" });
-  zip.append("Made with Earcut. Every video is AI-assisted and labelled. Captions and times are suggestions: review before posting.\n", { name: "README.txt" });
+  const credits = new Map<string, string>();
+  for (const v of vids) for (const cr of (v.credits ?? []) as { author: string; page: string }[]) credits.set(cr.page, cr.author);
+  const readme = ["Made with Earcut. Captions and times are suggestions: review before posting. If a video uses an AI voice, turn on the platform's AI-generated content setting when you post it."];
+  if (credits.size) readme.push("", "Stock footage from Pexels (pexels.com), free to use. Thanks to:", ...[...credits].map(([page, author]) => `- ${author}: ${page}`));
+  zip.append(readme.join("\n") + "\n", { name: "README.txt" });
   void zip.finalize();
   const slug = `${plan.artist ?? "earcut"}-${plan.title ?? "release"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   return new Response(Readable.toWeb(zip) as ReadableStream, { headers: { "content-type": "application/zip", "content-disposition": `attachment; filename="${slug || "earcut"}-pack.zip"` } });

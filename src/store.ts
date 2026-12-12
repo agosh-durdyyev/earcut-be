@@ -2,13 +2,14 @@ import { db } from "./db.js";
 import { MARKETS, planRelease, type MarketCode, type MarketPlan, type TemplateId } from "./plan.js";
 import { randomUUID } from "node:crypto";
 import { findBrandKit } from "./brand.js";
+import { BriefSchema, directLook, restyle, type Brief, type Direction } from "./look.js";
 
 // Data access shared by the REST routes and the agent's tools. Every query is scoped to the owner.
 
 export const isId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 export const POST_STATUSES = ["draft", "approved", "scheduled", "posted"] as const;
 export type PostStatus = (typeof POST_STATUSES)[number];
-export type PlanData = { markets: (MarketPlan & { posts: (MarketPlan["posts"][number] & { status?: PostStatus })[] })[]; errors: unknown[]; releaseDate?: string };
+export type PlanData = { markets: (MarketPlan & { posts: (MarketPlan["posts"][number] & { status?: PostStatus })[] })[]; errors: unknown[]; releaseDate?: string; brief?: Brief; direction?: Direction };
 
 export async function listSongs(owner: string) {
   const rows = await db()`select id, title, artist, analysis->'durationSec' as duration, analysis->'bpm' as bpm, analysis->'hook' as hook, created_at
@@ -20,8 +21,19 @@ export async function songContext(owner: string, songId: string) {
   if (!isId(songId)) return null;
   const [r] = await db()`select id, title, artist, analysis from songs where id = ${songId} and owner_id = ${owner}`;
   if (!r) return null;
-  const a = r.analysis as { bpm: number; durationSec: number; hook: { start: number; end: number }; lyrics: { text: string }[] };
-  return { songId: r.id as string, title: r.title as string | null, artist: r.artist as string | null, bpm: a.bpm, durationSec: a.durationSec, hook: a.hook, lyrics: a.lyrics.map((l) => l.text).join("\n") };
+  const a = r.analysis as { bpm: number; durationSec: number; hook: { start: number; end: number }; lyrics: { text: string }[]; peaks?: number[] };
+  return { songId: r.id as string, title: r.title as string | null, artist: r.artist as string | null, bpm: a.bpm, durationSec: a.durationSec, hook: a.hook, lyrics: a.lyrics.map((l) => l.text).join("\n"), energy: energyNote(a) };
+}
+
+// A plain-words energy read for the creative director: how loud the hook is against the whole song.
+function energyNote(a: { durationSec: number; hook: { start: number; end: number }; peaks?: number[] }) {
+  const p = a.peaks;
+  if (!p?.length) return undefined;
+  const avg = (xs: number[]) => xs.reduce((x, y) => x + y, 0) / Math.max(1, xs.length);
+  const hook = p.slice(Math.floor((a.hook.start / a.durationSec) * p.length), Math.ceil((a.hook.end / a.durationSec) * p.length));
+  const ratio = avg(hook) / Math.max(1e-6, avg(p));
+  const dyn = Math.max(...p) > 0 ? avg(p) / Math.max(...p) : 0;
+  return `Hook is ${ratio > 1.25 ? "a big lift above" : ratio > 1.05 ? "a little louder than" : "about as loud as"} the rest of the song; overall the track is ${dyn > 0.6 ? "dense and loud" : dyn > 0.4 ? "moderately dynamic" : "quiet and dynamic"}.`;
 }
 
 export async function listPlans(owner: string) {
@@ -40,7 +52,10 @@ export async function getPlan(owner: string, planId: string) {
   return { planId: r.id as string, songId: (r.song_id as string | null) ?? undefined, song: { artist: r.artist as string, title: r.title as string }, createdAt: r.created_at, ...data };
 }
 
-export async function createPlan(owner: string, req: { songId?: string; artist?: string; title?: string; genre?: string; markets: MarketCode[]; templates?: TemplateId[]; postsPerMarket?: number; releaseDate?: string }) {
+export async function createPlan(owner: string, req: { songId?: string; artist?: string; title?: string; genre?: string; markets: MarketCode[]; templates?: TemplateId[]; postsPerMarket?: number; releaseDate?: string; brief?: unknown }) {
+  const parsedBrief = BriefSchema.safeParse(req.brief ?? {});
+  if (!parsedBrief.success) throw new UserError("brief: " + parsedBrief.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
+  const brief = parsedBrief.data;
   const song = req.songId ? await songContext(owner, req.songId) : null;
   if (req.songId && !song) throw new UserError("song not found");
   const artist = req.artist ?? song?.artist ?? undefined;
@@ -49,10 +64,13 @@ export async function createPlan(owner: string, req: { songId?: string; artist?:
   const markets = req.markets.filter((m): m is MarketCode => m in MARKETS);
   if (!markets.length || markets.length > 10) throw new UserError(`markets: 1-10 of ${Object.keys(MARKETS).join(", ")}`);
   const kit = await findBrandKit(owner, artist);
-  const result = await planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, brandTone: kit?.tone });
+  const [result, direction] = await Promise.all([
+    planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, brandTone: kit?.tone }),
+    directLook({ title, artist, genre: req.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone }, brief),
+  ]);
   if (!result.markets.length) throw new Error("planning failed: " + JSON.stringify(result.errors));
   const planId = randomUUID();
-  const data: PlanData = { ...result, releaseDate: req.releaseDate };
+  const data: PlanData = { ...result, releaseDate: req.releaseDate, brief, direction };
   for (const m of data.markets) for (const p of m.posts) p.status = "draft";
   await db()`insert into plans (id, owner_id, song_id, artist, title, data) values (${planId}, ${owner}, ${song?.songId ?? null}, ${artist}, ${title}, ${db().json(data as never)})`;
   return (await getPlan(owner, planId))!;
@@ -69,7 +87,7 @@ export type PostPatch = { day?: number; time?: string; hook?: string; caption?: 
 export async function updatePlan(owner: string, planId: string, edit: { releaseDate?: string | null; post?: { market: string; index: number; patch: PostPatch } }) {
   const plan = await getPlan(owner, planId);
   if (!plan) throw new UserError("plan not found");
-  const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate };
+  const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, brief: plan.brief, direction: plan.direction };
   if (edit.releaseDate !== undefined) {
     if (edit.releaseDate !== null && !DATE.test(edit.releaseDate)) throw new UserError("releaseDate must be YYYY-MM-DD");
     data.releaseDate = edit.releaseDate ?? undefined;
@@ -85,6 +103,25 @@ export async function updatePlan(owner: string, planId: string, edit: { releaseD
     if (caption !== undefined) { if (caption.length > 500) throw new UserError("caption max 500 characters"); p.caption = caption.trim(); }
     if (status !== undefined) { if (!POST_STATUSES.includes(status)) throw new UserError(`status: ${POST_STATUSES.join(", ")}`); p.status = status; }
   }
+  await db()`update plans set data = ${db().json(data as never)} where id = ${planId} and owner_id = ${owner}`;
+  return (await getPlan(owner, planId))!;
+}
+
+// Change the look of a plan's videos. "fresh" asks the creative director again (new shot list);
+// otherwise only the fixed choices change and the footage stays.
+export async function restylePlan(owner: string, planId: string, input: { brief?: unknown; fresh?: boolean }) {
+  const plan = await getPlan(owner, planId);
+  if (!plan) throw new UserError("plan not found");
+  const parsed = BriefSchema.safeParse(input.brief ?? plan.brief ?? {});
+  if (!parsed.success) throw new UserError("brief: " + parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
+  const brief = parsed.data;
+  let direction: Direction;
+  if (input.fresh || !plan.direction || brief.footageNotes !== plan.brief?.footageNotes) {
+    const song = plan.songId ? await songContext(owner, plan.songId) : null;
+    const kit = await findBrandKit(owner, plan.song.artist);
+    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone }, brief);
+  } else direction = restyle(plan.direction, brief);
+  const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, brief, direction };
   await db()`update plans set data = ${db().json(data as never)} where id = ${planId} and owner_id = ${owner}`;
   return (await getPlan(owner, planId))!;
 }
