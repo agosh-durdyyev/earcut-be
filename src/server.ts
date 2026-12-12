@@ -10,6 +10,7 @@ import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } fr
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
+import { addClip, deleteClip, listClips, userClipFile } from "./clips.js";
 import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
 import { editVideoText, videoTextPatch } from "./video-text.js";
@@ -417,6 +418,24 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+// The artist's own clips. Upload one per request (multipart field "video").
+app.get("/clips", async (c) => c.json({ clips: await listClips(c.get("user").sub) }));
+app.post("/clips", async (c) => {
+  const form = await c.req.parseBody();
+  if (!(form.video instanceof File)) return c.json({ error: "video file is required (field: video)" }, 400);
+  try { return c.json(await addClip(c.get("user").sub, form.video)); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+});
+app.delete("/clips/:id", async (c) => (await deleteClip(c.get("user").sub, c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "clip not found" }, 404));
+// Unguessable UUID names act as the capability: renders and previews load them without a session.
+app.get("/media/userclip/:name", async (c) => {
+  const m = /^([0-9a-f-]{36})\.mp4$/.exec(c.req.param("name"));
+  if (!m || !isId(m[1])) return c.json({ error: "not found" }, 404);
+  const res = await serveAudio(userClipFile(m[1]), c.req.header("range"));
+  if (res.ok || res.status === 206) res.headers.set("cache-control", "private, max-age=86400");
+  return res;
+});
+
 // Stock footage copies: public stock clips, content-addressed names, so no signature needed.
 app.get("/media/clip/:name", async (c) => {
   const name = c.req.param("name");

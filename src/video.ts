@@ -5,6 +5,7 @@ import { signedLink } from "./media.js";
 import { findBrandKit, type BrandPalette } from "./brand.js";
 import type { Direction, Look } from "./look.js";
 import { footageFor, localizeFootage, type Clip } from "./footage.js";
+import { clipPools } from "./clips.js";
 
 // VideoSpec: every video is JSON. Templates are pure functions song + post + style -> spec.
 // Remotion (in earcut-dashboard/src/video) draws any spec; the server renders the same component.
@@ -134,14 +135,14 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
   if (direction) {
     // Word-level styles need real word timing; lyrics placed on bars are only line-accurate.
     const lyricStyle = song.lyricsTiming !== "words" && lines.length ? (direction.lyricStyle === "kinetic" ? "stack" : direction.lyricStyle === "karaoke" ? "wipe" : direction.lyricStyle) : direction.lyricStyle;
-    style.look = { vibe: direction.vibe, font: direction.font, lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, vignette: direction.vignette, aiLabel: direction.aiLabel };
+    style.look = { vibe: direction.vibe, font: direction.font, lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, caption: direction.caption ?? "box", vignette: direction.vignette, aiLabel: direction.aiLabel };
     style.filter = "none";
     style.pulse = direction.pace === "frantic" ? 0.06 : direction.pace === "calm" ? 0.02 : 0.035;
     if (pools.length) {
       const cuts = cutFootage(pools, cutPoints(len, song.bars.map(rel).filter((t) => t > 0 && t < len), beats, direction.pace), rnd);
       footage = cuts.map(({ clip: _clip, ...cut }) => cut);
       const seen = new Set<string>();
-      credits = cuts.flatMap(({ clip }) => (seen.has(clip.page) ? [] : (seen.add(clip.page), [{ author: clip.author, page: clip.page }])));
+      credits = cuts.flatMap(({ clip }) => (!clip.page || seen.has(clip.page) ? [] : (seen.add(clip.page), [{ author: clip.author, page: clip.page }])));
     }
   }
   return {
@@ -194,6 +195,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   let pools: Clip[][] | undefined;
   const build = async () => {
     if (direction?.background === "footage") pools ??= await footageFor(direction.shots).catch(() => []);
+    if (direction?.background === "clips") pools ??= await clipPools(owner);
     const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools);
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
     return palette ? applyBrandPalette(spec, palette) : spec;

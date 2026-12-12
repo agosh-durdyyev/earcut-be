@@ -118,6 +118,15 @@ export async function migrate() {
       results jsonb not null,
       fetched_at timestamptz not null default now()
     )`;
+  await sql`
+    create table if not exists clips (
+      id uuid primary key,
+      owner_id text not null references users(id) on delete cascade,
+      name text not null,
+      file text not null,
+      duration real not null,
+      created_at timestamptz not null default now()
+    )`;
   await sql`create index if not exists chats_owner on chats(owner_id, updated_at desc)`;
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
