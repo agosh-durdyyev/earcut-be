@@ -3,7 +3,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 
 // Release Pack planner: for each market, Claude writes native-language hooks for
-// every template and lays them out as a release-week posting calendar.
+// every template and lays them out as a campaign posting calendar.
 
 const client = new Anthropic();
 const MODEL = "claude-opus-5-5";
@@ -23,13 +23,13 @@ export const TEMPLATES = {
 export type TemplateId = keyof typeof TEMPLATES;
 
 const PostSchema = z.object({
-  day: z.number().int().describe("Day relative to release: -3..6 (0 = release day)"),
+  day: z.number().int().describe("Campaign planning slot from -3 to 6, earliest to latest"),
   time: z.string().describe("Local posting time HH:MM in the market's time zone"),
   template: z.enum(["pov_text", "reply_to_fan", "green_screen", "lyric_react"]),
   hook: z.string().describe("On-screen opening line in the market language, max ~12 words"),
   angle: z.enum(["relatable", "curiosity", "lyric_spotlight", "challenge", "story"]),
   caption: z.string().describe("Post caption in the market language, 1 short sentence, max 2 hashtags"),
-  goal: z.string().describe("In English: what this post does in the release week, max 10 words"),
+  goal: z.string().describe("In English: what this post does for the partnership, max 10 words"),
   visualQuery: z.string().describe("A concrete English stock search, 2–5 words, for the opening shot that backs up this specific hook. No artist names, logos, or unrelated people performing."),
 });
 const MarketPlanSchema = z.object({
@@ -50,14 +50,14 @@ export type PlanRequest = {
   artistContext?: string;
 };
 
-export const RELEASE_GUIDANCE = `Establish whether the campaign is an unreleased single, a release-day push, a catalog revival, a collaboration, or a live moment. An old track promoted again is a catalog campaign. A calendar date alone does not establish a new release. Preserve official titles, artist and feature credits, and announcements as supplied. Never invent credits, fan quotes, follower or stream counts, tour dates, endorsements, or placements.
-Choose a concrete goal and action for each phase. For an upcoming release, tease a distinctive lyric, performance, or sound first and use a pre-save CTA only when confirmed. On release day send people to the official destination if known. Afterward vary the proof and angles, such as a performance, behind-the-song detail, fan response with permission, or a different lyric. For catalog, use the reason the track is relevant now. Adapt tone and references for each priority market. Use rights-cleared artist or label assets for any claimed performance, collaboration, or venue. Use stock or generated shots for atmosphere that makes sense with the song, without implying they depict the artist.`;
+export const RELEASE_GUIDANCE = `Use tracks that have already been released. Ground the campaign in the catalog, a collaboration, a performance, or another confirmed reason the track is relevant now. Preserve official titles, artist and feature credits, and announcements as supplied. Never invent credits, fan quotes, follower or stream counts, tour dates, endorsements, or placements.
+Choose a concrete goal and action for each phase. Use the reason the released track fits the campaign now. Vary the proof and angles, such as a performance, behind-the-song detail, or a different lyric. Adapt tone and references for each priority market. Use rights-cleared artist or label assets for any claimed performance, collaboration, or venue. Use stock or generated shots for atmosphere that makes sense with the song, without implying they depict the artist.`;
 
-const SYSTEM = `You plan the release week of a song on TikTok/Reels/Shorts for a record label, one market at a time.
-Every post goes out from the artist's own account, in the artist's voice: natural and personal, never like an ad, never pretending to be a fan.
+const SYSTEM = `You plan short-form paid partnerships using music that is already released, one market at a time.
+Every post goes out from the artist's own account in their voice. Keep it natural and personal, disclose paid partnerships and never pretend to be a fan.
 Write hooks and captions natively in the market's language and internet slang — adapted, not translated.
 If lyrics are in another language, you may keep a short original lyric line as the hook when that is what fans would post.
-Spread posts over the week with a clear arc: tease before release, peak on release day, keep momentum after.
+Spread posts across a campaign with a clear arc from introduction to follow-up. Do not frame the track as an upcoming release or invent a partnership or product claim.
 Use realistic local peak posting times. Vary templates and angles. Never invent facts about the artist.
 Every hook must be different from the others and specific to THIS song: use its title, a lyric, its mood, a moment
 in it (the drop, the bridge, the first line) or a situation it fits. Banned generic openers, in any language:
@@ -73,11 +73,11 @@ async function planMarket(req: PlanRequest, code: MarketCode): Promise<MarketPla
   const prompt = [
     `Song: "${req.title}" by ${req.artist}${req.genre ? ` (${req.genre})` : ""}`,
     req.lyrics ? `Lyrics (hook section):\n${req.lyrics}` : "No lyrics provided.",
-    req.releaseDate ? `Calendar day zero: ${req.releaseDate}. Today: ${new Date().toISOString().slice(0, 10)}.` : "Calendar day zero is still relative. Write hooks that don't need a calendar date.",
+    req.releaseDate ? `Original release date (context only): ${req.releaseDate}. Today: ${new Date().toISOString().slice(0, 10)}.` : "Campaign dates will be scheduled separately. Write hooks that work without a date.",
     ...(req.artistContext ? [`Artist brand kit context: ${req.artistContext}`] : []),
     `Market: ${m.name}. Language: ${m.language}. Time zone: ${m.tz}.`,
     `Templates you can use:\n${templates.map((t) => `- ${t}: ${TEMPLATES[t]}`).join("\n")}`,
-    `Plan exactly ${n} posts from day -3 to day 6, using every template at least once.`,
+    `Plan exactly ${n} posts in slots -3 to 6, using each template where possible.`,
   ].join("\n\n");
 
   const response = await client.beta.messages.parse({

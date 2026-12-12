@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { TransactionSql } from "postgres";
 import { db } from "./db.js";
 import { DealSchema } from "./deal.js";
-import { setPlanDeal, UserError } from "./store.js";
+import { UserError } from "./store.js";
 
 // Brand marketplace.
 // Open offers: a brand posts a detailed offer, artists apply with a song (plan) and a note, the brand approves or
@@ -24,8 +25,8 @@ export const OfferDetails = z.object({
 type Row = Record<string, unknown> & { id: string; owner_id: string; target_user: string | null; status: string };
 
 export async function listOffers(userId: string) {
-  const rows = (await db()`select o.*, u.name as brand_name, t.name as target_name from offers o
-      join users u on u.id = o.owner_id left join users t on t.id = o.target_user
+  const rows = (await db()`select o.*, u.name as brand_name, t.name as target_name, p.data->'campaign' as campaign from offers o
+      join users u on u.id = o.owner_id left join users t on t.id = o.target_user left join plans p on p.id = o.plan_id
     where o.owner_id = ${userId}
        or (o.status = 'open' and (o.target_user is null or o.target_user = ${userId}))
        or o.accepted_by = ${userId}
@@ -43,6 +44,7 @@ export async function listOffers(userId: string) {
       status: r.status, brandName: r.brand_name ?? "Brand", mine, bid: !!r.target_user, targetName: r.target_name ?? null,
       acceptedName: r.accepted_name ?? null, acceptedByMe: r.accepted_by === userId, planId: r.accepted_by === userId ? r.plan_id : null,
       invoice: r.status === "accepted" && (mine || r.accepted_by === userId),
+      campaign: r.campaign ?? null, artistPaidAt: r.artist_paid_at ?? null,
       myApplication: myApp ? { status: myApp.status, note: myApp.note } : null,
       applications: mine ? apps.filter((a) => a.offer_id === r.id).map((a) => ({ applicationId: a.id, artistName: a.artist_name, songTitle: a.song_title, note: a.note, status: a.status })) : [],
       createdAt: r.created_at,
@@ -72,48 +74,62 @@ export async function createOffer(owner: string, input: { deal?: unknown; detail
   return id;
 }
 
-async function award(offer: Row, artist: { id: string; name: string }, planId: string) {
-  await setPlanDeal(artist.id, planId, offer.deal);
-  const [{ n }] = await db()`select nextval('invoice_seq')::int as n`;
-  await db()`update offers set status = 'accepted', accepted_by = ${artist.id}, accepted_name = ${artist.name}, plan_id = ${planId}, accepted_at = now(), invoice_no = ${n} where id = ${offer.id}`;
-  await db()`update applications set status = case when artist_id = ${artist.id} then 'approved' else 'rejected' end where offer_id = ${offer.id} and status = 'pending'`;
+async function availablePlan(tx: TransactionSql, artist: string, planId: string) {
+  const [p] = await tx`select song_id from plans where id = ${planId} and owner_id = ${artist} for update`;
+  if (!p?.song_id) throw new UserError("pick a plan with one of your uploaded songs");
+  const [accepted] = await tx`select 1 from offers where plan_id = ${planId} and status = 'accepted' and accepted_by = ${artist}`;
+  if (accepted) throw new UserError("this plan already has an accepted offer");
+}
+
+async function award(tx: TransactionSql, offer: Row, artist: { id: string; name: string }, planId: string) {
+  await tx`update offers set status = 'accepted', accepted_by = ${artist.id}, accepted_name = ${artist.name}, plan_id = ${planId}, accepted_at = now(), invoice_no = nextval('invoice_seq') where id = ${offer.id}`;
+  await tx`update applications set status = case when artist_id = ${artist.id} then 'approved' else 'rejected' end where offer_id = ${offer.id} and status = 'pending'`;
 }
 
 // Artist applies to an open offer with one of their plans.
 export async function applyToOffer(user: { sub: string; name?: string; email: string }, offerId: string, planId: string, note: string) {
-  const [o] = (await db()`select * from offers where id = ${offerId}`) as Row[];
-  if (!o) throw new UserError("offer not found");
-  if (o.status !== "open") throw new UserError("this offer is no longer open");
-  if (o.owner_id === user.sub) throw new UserError("you can't apply to your own offer");
-  const [p] = await db()`select id from plans where id = ${planId} and owner_id = ${user.sub}`;
-  if (!p) throw new UserError("plan not found");
-  if (o.target_user) {
-    // A bid sent to this artist: accepting it awards it directly.
-    if (o.target_user !== user.sub) throw new UserError("this bid is for another artist");
-    await db()`insert into applications (id, offer_id, artist_id, artist_name, plan_id, note, status) values (${randomUUID()}, ${offerId}, ${user.sub}, ${user.name ?? user.email}, ${planId}, ${note.slice(0, 500)}, 'pending') on conflict (offer_id, artist_id) do nothing`;
-    await award(o, { id: user.sub, name: user.name ?? user.email }, planId);
+  return db().begin(async (tx) => {
+    const [o] = (await tx`select * from offers where id = ${offerId} for update`) as Row[];
+    if (!o) throw new UserError("offer not found");
+    if (o.owner_id === user.sub) throw new UserError("you can't apply to your own offer");
+    if (o.status === "accepted" && o.accepted_by === user.sub && o.plan_id === planId) return "accepted";
+    if (o.status !== "open") throw new UserError("this offer is no longer open");
+    if (o.target_user && o.target_user !== user.sub) throw new UserError("this bid is for another artist");
+    await availablePlan(tx, user.sub, planId);
+    await tx`insert into applications (id, offer_id, artist_id, artist_name, plan_id, note) values (${randomUUID()}, ${offerId}, ${user.sub}, ${user.name ?? user.email}, ${planId}, ${note.slice(0, 500)})
+      on conflict (offer_id, artist_id) do update set plan_id = excluded.plan_id, note = excluded.note, status = 'pending'`;
+    if (!o.target_user) return "applied";
+    await award(tx, o, { id: user.sub, name: user.name ?? user.email }, planId);
     return "accepted";
-  }
-  await db()`insert into applications (id, offer_id, artist_id, artist_name, plan_id, note) values (${randomUUID()}, ${offerId}, ${user.sub}, ${user.name ?? user.email}, ${planId}, ${note.slice(0, 500)})
-    on conflict (offer_id, artist_id) do update set plan_id = excluded.plan_id, note = excluded.note, status = 'pending'`;
-  return "applied";
+  });
 }
 
 // Brand decides on an application.
 export async function decide(owner: string, applicationId: string, approve: boolean) {
-  const [a] = await db()`select a.*, o.owner_id from applications a join offers o on o.id = a.offer_id where a.id = ${applicationId}`;
-  if (!a || a.owner_id !== owner) throw new UserError("application not found");
-  if (a.status !== "pending") throw new UserError("already decided");
-  if (!approve) { await db()`update applications set status = 'rejected' where id = ${applicationId}`; return; }
-  const [o] = (await db()`select * from offers where id = ${a.offer_id}`) as Row[];
-  if (o.status !== "open") throw new UserError("this offer is already taken");
-  if (!a.plan_id) throw new UserError("the artist's plan no longer exists");
-  await award(o, { id: a.artist_id, name: a.artist_name ?? "Artist" }, a.plan_id);
+  await db().begin(async (tx) => {
+    const [o] = (await tx`select o.* from offers o join applications a on a.offer_id = o.id
+      where a.id = ${applicationId} and o.owner_id = ${owner} for update of o`) as Row[];
+    if (!o) throw new UserError("application not found");
+    const [a] = await tx`select * from applications where id = ${applicationId}`;
+    if (a.status === (approve ? "approved" : "rejected")) return;
+    if (a.status !== "pending") throw new UserError("already decided");
+    if (!approve) { await tx`update applications set status = 'rejected' where id = ${applicationId}`; return; }
+    if (o.status !== "open") throw new UserError("this offer is already taken");
+    if (!a.plan_id) throw new UserError("the artist's plan no longer exists");
+    await availablePlan(tx, a.artist_id, a.plan_id);
+    await award(tx, o, { id: a.artist_id, name: a.artist_name ?? "Artist" }, a.plan_id);
+  });
 }
 
 export async function closeOffer(owner: string, offerId: string) {
   const [r] = await db()`delete from offers where id = ${offerId} and owner_id = ${owner} and status = 'open' returning id`;
   return !!r;
+}
+
+export async function recordArtistPayment(owner: string, offerId: string) {
+  const [offer] = await db()`update offers set artist_paid_at = coalesce(artist_paid_at, now())
+    where id = ${offerId} and owner_id = ${owner} and status = 'accepted' returning artist_paid_at`;
+  return offer?.artist_paid_at ?? null;
 }
 
 export async function premiumArtists() {

@@ -151,6 +151,8 @@ export async function migrate() {
   await sql`alter table offers add column if not exists target_user text references users(id) on delete cascade`; // a bid to one premium artist
   await sql`alter table offers add column if not exists invoice_no int`;
   await sql`alter table offers add column if not exists accepted_at timestamptz`;
+  await sql`alter table offers add column if not exists artist_paid_at timestamptz`;
+  await sql`create index if not exists offers_accepted_plan on offers(plan_id, accepted_by) where status = 'accepted'`;
   await sql`
     create table if not exists applications (
       id uuid primary key,

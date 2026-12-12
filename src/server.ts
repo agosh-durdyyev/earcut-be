@@ -5,20 +5,20 @@ import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
-import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists } from "./offers.js";
+import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists, recordArtistPayment } from "./offers.js";
 import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
-import { createPlan, getPlan, listPlans, restylePlan, setPlanDeal, updatePlan, UserError } from "./store.js";
+import { campaignPostDate, createPlan, getPlan, listPlans, OfferRequired, restylePlan, updatePlan, UserError, type CampaignWindow } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
 import { DEAL_DIR, isDealImageName, saveDealImage } from "./deal.js";
-import { aiShotsConfigured, generateAiShots, type AiShotsState } from "./aishots.js";
+import { aiShotsConfigured, startAiShots } from "./aishots.js";
 import { tidyTitle } from "./title.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
 import { addClip, deleteClip, listClips, splitMusicVideo, userClipFile } from "./clips.js";
 import { agentRoutes } from "./agent.js";
-import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
+import { getVideo, hasUsableFootage, listVideos, requireOfferForVideo, saveVideoVersion, videoForPost, type VideoSpec } from "./video.js";
 import { editVideoText, videoTextPatch } from "./video-text.js";
 import { enqueueRender, renderProgress, resumeRenders } from "./render.js";
 import { fileSize, serveAudio, signedLink, verifyLink } from "./media.js";
@@ -72,6 +72,12 @@ const pub = ({ file: _f, revision: _r, lyricArchive: _a, ...rest }: Song) => res
 type Env = { Variables: { user: User } };
 const app = new Hono<Env>();
 app.use("*", cors({ origin: (o) => o ?? "*" }));
+app.onError((err, c) => {
+  if (err instanceof OfferRequired) return c.json({ error: err.message }, 409);
+  if (err instanceof UserError) return c.json({ error: err.message }, 400);
+  console.error(err);
+  return c.text("Internal Server Error", 500);
+});
 
 app.get("/health", async (c) => {
   let database = false;
@@ -177,6 +183,12 @@ app.post("/analyze", async (c) => {
   const form = await c.req.parseBody();
   const audio = form.audio;
   if (!(audio instanceof File)) return c.json({ error: "audio file is required (field: audio)" }, 400);
+  if (form.released !== "true" || form.rights !== "true")
+    return c.json({ error: "Confirm the song is already released and you have rights to use it in a brand campaign." }, 400);
+  const releaseLink = typeof form.releaseLink === "string" && form.releaseLink
+    ? URL.parse(form.releaseLink) : null;
+  const spotifyUrl = releaseLink?.origin === "https://open.spotify.com" && /^\/(?:intl-[a-z-]+\/)?track\/[A-Za-z0-9]{22}\/?$/.test(releaseLink.pathname)
+    ? `${releaseLink.origin}${releaseLink.pathname}` : undefined;
   const songId = randomUUID();
   const ext = (extname(audio.name) || ".mp3").toLowerCase().replace(/[^.a-z0-9]/g, "");
   const isVideo = audio.type.startsWith("video/") || /^\.(mp4|mov|m4v|webm|mkv)$/.test(ext);
@@ -201,9 +213,9 @@ app.post("/analyze", async (c) => {
     const title = tidyTitle((typeof form.title === "string" && form.title.trim()) || tags.title || null, artist);
     if (video) analysis.video = video;
     const lyricsFrom = await addLyrics(analysis, { title, artist }, file);
-    const source = lyricsFrom ? { lyricsFrom } : null;
+    const source = { lyricsFrom, released: true, ...(spotifyUrl ? { url: spotifyUrl, platform: "spotify" } : {}) };
     await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
-      values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)}, ${source ? db().json(source as never) : null})`;
+      values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)}, ${db().json(source as never)})`;
     return c.json({ ...pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }), source });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 422);
@@ -213,14 +225,14 @@ app.post("/analyze", async (c) => {
 // POST /analyze-link { url, rights: true, lyrics?, hookLength? }
 // YouTube / SoundCloud -> song (same shape as /analyze). Spotify -> 422 with { metadata } to prefill an upload.
 app.post("/analyze-link", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { url?: string; rights?: boolean; lyrics?: string; hookLength?: number };
+  const body = (await c.req.json().catch(() => ({}))) as { url?: string; rights?: boolean; released?: boolean; lyrics?: string; hookLength?: number };
   try {
     const { url, platform } = parseLink(String(body.url ?? ""));
     if (platform === "spotify") {
       const metadata = await spotifyMeta(url);
       throw new LinkError("Spotify doesn't allow downloading audio, so we filled in the details. Add the song file to finish.", 422, { metadata, platform });
     }
-    if (body.rights !== true) throw new LinkError("Confirm that you own or control the rights to this recording.", 400);
+    if (body.rights !== true || body.released !== true) throw new LinkError("Confirm the song is already released and you have rights to use it in a brand campaign.", 400);
     const songId = randomUUID();
     const file = join(UPLOADS, songId + ".mp3");
     const meta = await fetchAudio(url, file);
@@ -229,7 +241,7 @@ app.post("/analyze-link", async (c) => {
       const analysis = await analyzeSong(file, { lyrics, hookLengthSec: Number(body.hookLength) || undefined });
       const artist = meta.artist?.slice(0, 200) || null, title = tidyTitle(meta.title?.slice(0, 200) || null, artist);
       const found = await addLyrics(analysis, { title, artist }, file);
-      const source = { url, platform, artwork: meta.artwork, genre: meta.genre, lyricsFrom: body.lyrics?.trim() ? "user" : meta.lyrics ? "description" : found };
+      const source = { url, platform, released: true, artwork: meta.artwork, genre: meta.genre, lyricsFrom: body.lyrics?.trim() ? "user" : meta.lyrics ? "description" : found };
       await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
         values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)}, ${db().json(source as never)})`;
       return c.json({ ...pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }), source });
@@ -343,9 +355,8 @@ app.get("/plan/:id", async (c) => {
 // PATCH /plan/:id  { releaseDate?: "YYYY-MM-DD" | null }
 // PATCH /plan/:id/posts  { market, index, day?, time?, hook?, caption?, status? }
 app.patch("/plan/:id", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { releaseDate?: string | null };
-  try { return c.json(await updatePlan(c.get("user").sub, c.req.param("id"), { releaseDate: body.releaseDate })); }
-  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+  const body = (await c.req.json().catch(() => ({}))) as { releaseDate?: string | null; campaign?: CampaignWindow };
+  return c.json(await updatePlan(c.get("user").sub, c.req.param("id"), { releaseDate: body.releaseDate, campaign: body.campaign }));
 });
 app.patch("/plan/:id/posts", async (c) => {
   const { market, index, ...patch } = (await c.req.json().catch(() => ({}))) as { market: string; index: number } & Record<string, unknown>;
@@ -363,7 +374,10 @@ app.post("/videos", async (c) => {
     const video = await videoForPost(c.get("user").sub, b.planId, b.market, Number(b.index));
     return video ? c.json(present(video)) : c.json({ error: "video not found" }, 404);
   }
-  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+  catch (err) {
+    if (err instanceof OfferRequired) throw err;
+    return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500);
+  }
 });
 // Never expose server paths; add progress and a signed download link when the MP4 is current.
 function present<T extends { videoId: string; file: string | null; status: string; version: number; renderedVersion: number | null }>(v: T) {
@@ -383,6 +397,7 @@ app.patch("/videos/:id/text", async (c) => {
   const owner = c.get("user").sub;
   const video = await getVideo(owner, c.req.param("id"));
   if (!video) return c.json({ error: "video not found" }, 404);
+  await requireOfferForVideo(owner, video);
   const patch = videoTextPatch.safeParse(await c.req.json().catch(() => null));
   if (!patch.success) return c.json({ error: "Send a video version and text edits of 1–500 characters each." }, 400);
   const { version, edits } = patch.data;
@@ -404,6 +419,7 @@ app.patch("/videos/:id/sequence", async (c) => {
   const owner = c.get("user").sub;
   const video = await getVideo(owner, c.req.param("id"));
   if (!video) return c.json({ error: "video not found" }, 404);
+  await requireOfferForVideo(owner, video);
   const patch = sequencePatch.safeParse(await c.req.json().catch(() => null));
   if (!patch.success) return c.json({ error: "invalid sequence edit" }, 400);
   const conflict = "This video was updated. Reopen the editor to see the latest version.";
@@ -423,6 +439,7 @@ app.post("/videos/:id/voiceover", async (c) => {
   const owner = c.get("user").sub;
   const video = await getVideo(owner, c.req.param("id"));
   if (!video) return c.json({ error: "video not found" }, 404);
+  await requireOfferForVideo(owner, video);
   const raw = await c.req.text();
   const body: unknown = raw ? await c.req.json().catch(() => null) : {};
   if (!body || typeof body !== "object" || Array.isArray(body) || ("voiceId" in body && typeof body.voiceId !== "string")) {
@@ -445,7 +462,10 @@ app.post("/videos/:id/render", async (c) => {
 // Render every video of a plan that has no current MP4
 app.post("/plans/:id/render", async (c) => {
   const owner = c.get("user").sub;
-  const vids = await listVideos(owner, c.req.param("id"));
+  const plan = await getPlan(owner, c.req.param("id"));
+  if (!plan) return c.json({ error: "plan not found" }, 404);
+  if (!plan.offerAccepted) throw new OfferRequired();
+  const vids = await listVideos(owner, plan.planId);
   let queued = 0;
   for (const v of vids) if (v && !(v.status === "ready" && v.renderedVersion === v.version)) { await enqueueRender(owner, v.videoId); queued++; }
   return c.json({ queued, total: vids.length }, 202);
@@ -459,7 +479,9 @@ app.get("/plans/:id/pack-link", async (c) => {
 app.get("/media/video/:id", async (c) => {
   const id = c.req.param("id");
   if (!verifyLink("video", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
-  const [v] = await db()`select file, market, post_index, template from videos where id = ${id}`;
+  const [v] = await db()`select v.file, v.market, v.post_index, v.template, vv.spec from videos v
+    join video_versions vv on vv.video_id = v.id and vv.version = v.rendered_version where v.id = ${id}`;
+  if (!v || !await hasUsableFootage(v.spec as VideoSpec)) return c.json({ error: "video not found" }, 404);
   const size = v?.file ? await fileSize(v.file) : 0;
   if (!size) return c.json({ error: "not rendered" }, 404);
   const name = `earcut-${v.market}-${v.post_index + 1}-${v.template}.mp4`;
@@ -468,32 +490,38 @@ app.get("/media/video/:id", async (c) => {
 app.get("/media/pack/:id", async (c) => {
   const id = c.req.param("id");
   if (!verifyLink("pack", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
-  const [plan] = await db()`select p.artist, p.title, p.data from plans p where p.id = ${id}`;
+  const [row] = await db()`select owner_id from plans where id = ${id}`;
+  const plan = row ? await getPlan(row.owner_id, id) : null;
   if (!plan) return c.json({ error: "not found" }, 404);
-  const vids = await db()`select v.file, v.market, v.post_index, v.template, vv.spec->'credits' as credits from videos v
+  const rows = await db()`select v.file, v.market, v.post_index, v.template, vv.spec, vv.spec->'credits' as credits,
+      vv.spec->'partner'->>'brand' as partner from videos v
     join video_versions vv on vv.video_id = v.id and vv.version = v.current_version
     where v.plan_id = ${id} and v.status = 'ready' and v.file is not null and v.rendered_version = v.current_version order by v.market, v.post_index`;
+  const vetted = await Promise.all(rows.map(async (v) => await hasUsableFootage(v.spec as VideoSpec) ? v : null));
+  const vids = vetted.filter((v) => v !== null);
+  if (!vids.length) return c.json({ error: "No finished videos to download." }, 404);
   const zip = new ZipArchive({ store: true }); // MP4s don't compress further
-  const lines = ["market,post,day,time,template,hook,caption,file,ai_label"];
-  const data = plan.data as { markets: { market: string; posts: { day: number; time: string; template: string; hook: string; caption: string }[] }[] };
+  const lines = ["market,post,day,date,time,platform,promotion,template,hook,caption,file,ai_label"];
   const csv = (x: unknown) => `"${String(x ?? "").replace(/"/g, '""')}"`;
   for (const v of vids) {
     const name = `${v.market}/${v.post_index + 1}-${v.template}.mp4`;
     zip.file(v.file, { name });
-    const p = data.markets.find((m) => m.market === v.market)?.posts[v.post_index];
-    lines.push([v.market, v.post_index + 1, p?.day, p?.time, v.template, p?.hook, p?.caption, name, "AI-assisted: turn on the platform's AI-generated content label"].map(csv).join(","));
+    const p = plan.markets.find((m) => m.market === v.market)?.posts[v.post_index];
+    const caption = p?.caption ?? "";
+    const disclosed = v.partner && !/(^|\s)#ad\b/i.test(caption) ? `${caption} #ad`.trim() : caption;
+    lines.push([v.market, v.post_index + 1, p?.day, p && plan.campaign ? campaignPostDate(plan.campaign, p) : "", p?.time, p?.platform, p?.promotion ?? "organic", v.template, p?.hook, disclosed, name, "AI-assisted: turn on the platform's AI-generated content label"].map(csv).join(","));
   }
   zip.append(lines.join("\n") + "\n", { name: "schedule.csv" });
   const credits = new Map<string, string>();
   for (const v of vids) for (const cr of (v.credits ?? []) as { author: string; page: string }[]) credits.set(cr.page, cr.author);
   const readme = ["Made with Earcut. Hooks, captions, edits and any voice are AI-assisted: when you post, turn on the platform's AI-generated content label (TikTok: 'AI-generated content'; Instagram: 'AI info'; YouTube: 'Altered or synthetic content'). Captions and times are suggestions: review before posting."];
   if (credits.size) readme.push("", "Footage credits (licence as stated on each source page: Wikimedia Commons, Pixabay or Pexels):", ...[...credits].map(([page, author]) => `- ${author}: ${page}`));
-  const deal = (data as { deal?: { brand: string; product: string } }).deal;
-  if (deal) readme.push("", `Paid partnership with ${deal.brand} (${deal.product}). When you post, also switch on the platform's paid partnership / branded content setting. Captions include #ad.`);
+  const deal = plan.deal;
+  if (deal && vids.some((v) => v.partner === deal.brand)) readme.push("", `Paid partnership with ${deal.brand} (${deal.product}). When you post, also switch on the platform's paid partnership / branded content setting. Campaign captions include #ad.`);
   readme.push("", "Some shots may be AI-generated (Google Veo via fal.ai) from the song's lyrics.");
   zip.append(readme.join("\n") + "\n", { name: "README.txt" });
   void zip.finalize();
-  const slug = `${plan.artist ?? "earcut"}-${plan.title ?? "release"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const slug = `${plan.song.artist ?? "earcut"}-${plan.song.title ?? "release"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   return new Response(Readable.toWeb(zip) as ReadableStream, { headers: { "content-type": "application/zip", "content-disposition": `attachment; filename="${slug || "earcut"}-pack.zip"` } });
 });
 
@@ -502,6 +530,7 @@ app.get("/media/pack/:id", async (c) => {
 app.get("/offers", async (c) => c.json({ offers: await listOffers(c.get("user").sub) }));
 app.get("/artists/premium", async (c) => c.json({ artists: await premiumArtists() }));
 app.post("/offers", async (c) => {
+  if (await getRole(c.get("user").sub) !== "brand") return c.json({ error: "Switch to Brand Studio to post offers." }, 403);
   try { return c.json({ offerId: await createOffer(c.get("user").sub, (await c.req.json().catch(() => ({}))) as Record<string, unknown>) }); }
   catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
 });
@@ -524,6 +553,11 @@ app.get("/offers/:id/invoice.pdf", async (c) => {
   const pdf = await invoicePdf(data);
   return new Response(new Uint8Array(pdf), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="earcut-${data.number}.pdf"` } });
 });
+app.post("/offers/:id/artist-payment", async (c) => {
+  if (!isId(c.req.param("id"))) return c.json({ error: "accepted offer not found" }, 404);
+  const paidAt = await recordArtistPayment(c.get("user").sub, c.req.param("id"));
+  return paidAt ? c.json({ paidAt }) : c.json({ error: "accepted offer not found" }, 404);
+});
 app.delete("/offers/:id", async (c) => (isId(c.req.param("id")) && await closeOffer(c.get("user").sub, c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "offer not found" }, 404));
 
 // Brand deals: product image upload, then attach to a plan.
@@ -533,24 +567,20 @@ app.post("/deals/image", async (c) => {
   try { return c.json({ url: await saveDealImage(form.image) }); }
   catch (err) { return c.json({ error: (err as Error).message }, 400); }
 });
-app.patch("/plans/:id/deal", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { deal?: unknown };
-  try { return c.json(await setPlanDeal(c.get("user").sub, c.req.param("id"), body.deal ?? null)); }
-  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? (err.message.includes("not found") ? 404 : 400) : 500); }
-});
-
 // AI shots: generate a shot set for this song (billable; runs in the background, progress on the song).
 app.post("/songs/:id/ai-shots", async (c) => {
   const user = c.get("user");
   const song = await loadSong(c.req.param("id"), user);
   if (!song) return c.json({ error: "song not found" }, 404);
+  const [accepted] = await db()`select 1 from plans p join offers o on o.plan_id = p.id and o.accepted_by = p.owner_id
+    where p.song_id = ${song.songId} and p.owner_id = ${user.sub} and o.status = 'accepted' limit 1`;
+  if (!accepted) throw new OfferRequired();
   if (!aiShotsConfigured()) return c.json({ error: "AI video isn't connected yet (FAL_KEY missing on the server)." }, 503);
-  const st = (song as { aiShotsState?: AiShotsState }).aiShotsState;
-  if (st?.state === "running" && Date.now() - Date.parse(st.startedAt) < 15 * 60_000) return c.json({ error: "Already generating shots for this song." }, 409);
   const body = (await c.req.json().catch(() => ({}))) as { count?: number; notes?: string; grade?: string };
   const kit = song.artist ? await findBrandKit(user.sub, song.artist) : null;
-  void generateAiShots({ songId: song.songId, title: song.title ?? "Untitled", artist: song.artist ?? "", lyrics: song.lyrics, lrc: song.lrc },
-    { count: Number(body.count) || 4, notes: typeof body.notes === "string" ? body.notes : undefined, grade: typeof body.grade === "string" ? body.grade : undefined, facts: kit?.facts });
+  const started = await startAiShots(user.sub, { songId: song.songId, title: song.title ?? "Untitled", artist: song.artist ?? "", lyrics: song.lyrics },
+    { count: Number(body.count) || 4, notes: typeof body.notes === "string" ? body.notes : undefined, grade: typeof body.grade === "string" ? body.grade : undefined, facts: kit?.facts, replace: true });
+  if (!started) return c.json({ error: "Couldn't start shots. Check the accepted offer or wait for generation to finish." }, 409);
   return c.json({ ok: true, state: "running" }, 202);
 });
 

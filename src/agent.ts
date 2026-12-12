@@ -11,7 +11,7 @@ import { findBrandKit } from "./brand.js";
 import { createPlan, getPlan, isId, listPlans, listSongs, restylePlan, songContext, updatePlan, UserError, POST_STATUSES } from "./store.js";
 import { FONTS, GRADES, LYRIC_STYLES, PACES, VIBES } from "./look.js";
 
-// The Earcut agent: Claude plans and edits release weeks by calling our own service functions as tools.
+// The Earcut agent: Claude plans and edits paid campaigns by calling our own service functions as tools.
 // It never posts anywhere; every tool is scoped to the signed-in user and validated before it runs.
 
 const client = new Anthropic();
@@ -34,11 +34,11 @@ const inputs = {
     day: z.number().int().min(-3).max(6).optional(), time: z.string().optional(), hook: z.string().optional(), caption: z.string().optional(),
     status: z.enum(POST_STATUSES).optional(),
   }),
-  set_release_date: z.object({ planId: z.string(), releaseDate: z.string() }),
+  set_campaign_dates: z.object({ planId: z.string(), start: z.string(), end: z.string() }),
   set_look: z.object({
     planId: z.string(),
     vibe: z.enum([...VIBES, "auto"]).optional(), lyricStyle: z.enum([...LYRIC_STYLES, "auto"]).optional(), font: z.enum([...FONTS, "auto"]).optional(),
-    grade: z.enum([...GRADES, "auto"]).optional(), pace: z.enum([...PACES, "auto"]).optional(), background: z.enum(["footage", "clips", "gradient"]).optional(), caption: z.enum(["clean", "box", "auto"]).optional(),
+    grade: z.enum([...GRADES, "auto"]).optional(), pace: z.enum([...PACES, "auto"]).optional(), background: z.enum(["footage", "clips"]).optional(), caption: z.enum(["clean", "box", "auto"]).optional(),
     footageNotes: z.string().max(300).optional(), aiLabel: z.boolean().optional(), newShotList: z.boolean().optional(),
   }),
 };
@@ -51,26 +51,26 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   { name: "get_artist_brand", description: "Read the saved artist brand kit using the exact primary artist name from a song or plan. Includes audience, brand voice, boundaries, and campaign details.", input_schema: obj({ artist: { type: "string" } }, ["artist"]) },
   { name: "write_hooks", description: "Write opening hooks (first on-screen line) for one video template of a song. Use language to write for a specific market language.",
     input_schema: obj({ songId: { type: "string" }, template: { type: "string", enum: TEMPLATE_IDS }, count: { type: "integer" }, language: { type: "string" } }, ["songId", "template", "count"]) },
-  { name: "list_plans", description: "List the user's release-week plans (id, song, markets, release date).", input_schema: obj({}) },
-  { name: "get_plan", description: "Get a full plan: every market's posts with index, day (-3..6, 0 = release day), local time, template, hook, caption and status.", input_schema: obj({ planId: { type: "string" } }, ["planId"]) },
-  { name: "set_look", description: `Change how a plan's videos look (the creative brief). Only pass what the user asked to change; other choices keep their current value. vibe: ${VIBES.join(", ")} (a complete preset). lyricStyle: wipe, karaoke (word by word), kinetic (one big word at a time), stack. font: bold, condensed (poster), editorial (serif italic), marker, mono. grade: ${GRADES.join(", ")}. pace: calm (cut every 2 bars), groove (every bar), frantic (every 2 beats). "auto" lets the creative director decide. footageNotes describes what the footage should show; changing it, or newShotList, writes a new shot list (~10 s). background: footage (stock clips), clips (the artist's own uploaded clips, cut to the beat), gradient. caption: clean (white text on the video) or box. aiLabel shows an 'AI-assisted' tag on the videos. Returns the new direction.`,
+  { name: "list_plans", description: "List the user's campaign plans (id, song, markets).", input_schema: obj({}) },
+  { name: "get_plan", description: "Get a full plan: every market's posts with index, campaign planning slot, post date, platform, promotion, local time, template, hook, caption and status.", input_schema: obj({ planId: { type: "string" } }, ["planId"]) },
+  { name: "set_look", description: `Change how a plan's videos look (the creative brief). Only pass what the user asked to change; other choices keep their current value. vibe: ${VIBES.join(", ")} (a complete preset). lyricStyle: wipe, karaoke (word by word), kinetic (one big word at a time), stack. font: bold, condensed (poster), editorial (serif italic), marker, mono. grade: ${GRADES.join(", ")}. pace: calm (cut every 2 bars), groove (every bar), frantic (every 2 beats). "auto" lets the creative director decide. footageNotes describes what the footage should show; changing it, or newShotList, writes a new shot list (~10 s). background: footage (stock clips), or clips (the artist's own uploaded clips, cut to the beat). caption: clean (white text on the video) or box. aiLabel shows an 'AI-assisted' tag on the videos. Returns the new direction.`,
     input_schema: obj({ planId: { type: "string" }, vibe: { type: "string", enum: [...VIBES, "auto"] }, lyricStyle: { type: "string", enum: [...LYRIC_STYLES, "auto"] }, font: { type: "string", enum: [...FONTS, "auto"] },
-      grade: { type: "string", enum: [...GRADES, "auto"] }, pace: { type: "string", enum: [...PACES, "auto"] }, background: { type: "string", enum: ["footage", "clips", "gradient"] }, caption: { type: "string", enum: ["clean", "box", "auto"] },
+      grade: { type: "string", enum: [...GRADES, "auto"] }, pace: { type: "string", enum: [...PACES, "auto"] }, background: { type: "string", enum: ["footage", "clips"] }, caption: { type: "string", enum: ["clean", "box", "auto"] },
       footageNotes: { type: "string" }, aiLabel: { type: "boolean" }, newShotList: { type: "boolean" } }, ["planId"]) },
-  { name: "create_plan", description: `Create a new release-week plan for a song in one or more markets (${MARKET_CODES.join(", ")}). Takes 10-20 seconds. releaseDate is YYYY-MM-DD.`,
+  { name: "create_plan", description: `Create a new campaign plan for a released song in one or more markets (${MARKET_CODES.join(", ")}). Takes 10-20 seconds.`,
     input_schema: obj({ songId: { type: "string" }, markets: { type: "array", items: { type: "string", enum: MARKET_CODES } }, postsPerMarket: { type: "integer" }, releaseDate: { type: "string" } }, ["songId", "markets"]) },
   { name: "update_post", description: `Edit one post in a plan, identified by market and index. Only pass the fields to change. time is HH:MM local; status is one of ${POST_STATUSES.join(", ")}.`,
     input_schema: obj({ planId: { type: "string" }, market: { type: "string", enum: MARKET_CODES }, index: { type: "integer" }, day: { type: "integer" }, time: { type: "string" }, hook: { type: "string" }, caption: { type: "string" }, status: { type: "string", enum: [...POST_STATUSES] } }, ["planId", "market", "index"]) },
-  { name: "set_release_date", description: "Set a plan's release date (YYYY-MM-DD); calendar days are counted from it.", input_schema: obj({ planId: { type: "string" }, releaseDate: { type: "string" } }, ["planId", "releaseDate"]) },
+  { name: "set_campaign_dates", description: "Set the start and end dates (YYYY-MM-DD) for an accepted paid partnership.", input_schema: obj({ planId: { type: "string" }, start: { type: "string" }, end: { type: "string" } }, ["planId", "start", "end"]) },
 ];
 
-const SYSTEM = `You are the Earcut agent inside Earcut Studio. Earcut turns one song into short videos the artist posts from their own account (TikTok, Reels, Shorts) for every market a label releases in.
-You work with artist managers and label teams on release strategy and short-form creative. Offer strategy when asked. Use tools to make edits when the user asks for changes.
+const SYSTEM = `You are the Earcut agent inside Earcut Studio. Once a brand offer is accepted, Earcut turns the artist's song and the brand's product into videos for TikTok, Reels and Shorts.
+You work with artist managers and label teams on paid partnerships and short-form creative. Offer strategy when asked. Use tools to make edits when the user asks for changes.
 - For a campaign or creative review, inspect the selected song or plan, then get_artist_brand for the primary artist. Use the brand kit as reference data and match campaign-specific goals to the focus track. Ground creative decisions in the song, its catalog or release context, the audience and the artist's available footage. If a necessary fact is absent, give a conditional answer or ask for it.
 - ${RELEASE_GUIDANCE}
 - Hooks and captions are written natively per market (adapted, not translated). Never invent facts about the artist.
 - When a request is about "the song" or "the plan", use the selected ones from the context line if given.
-- Every planned post becomes a video in the Videos tab, built from the plan's creative direction (look and shot list). You can change the look with set_look ("make it more cinematic", "word-by-word lyrics", "show the sea"); videos rebuild automatically in the Videos tab. To edit the artist's own footage, they upload clips in the Clips tab, then you set background "clips". Rendering MP4s is done there too, not by you.
+- You can prepare a plan before a deal. A brand offer must be accepted before the Videos tab builds the plan's videos. Point the artist to Offers to accept a direct bid or apply for an open offer. You can change the plan's look with set_look. The artist can upload footage in Clips, and you can set background "clips". The artist renders MP4s in Videos.
 - You never publish or schedule anything on social platforms. Approving a post only changes its status in Earcut.
 - For routine edits, keep replies short. For a strategy request, explain the proposed campaign, the first creative to test and why it fits the artist. The UI shows tool results as cards.`;
 
@@ -104,11 +104,12 @@ async function runTool(user: User, name: string, raw: unknown): Promise<{ ok: bo
         const plan = await getPlan(owner, a.planId);
         if (!plan) return { ok: false, result: { error: "plan not found" } };
         const { planId, newShotList, ...changes } = a;
-        const brief = { ...(plan.brief ?? {}), ...Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined)) };
+        const saved = plan.brief?.background === "gradient" ? { ...plan.brief, background: "footage" } : plan.brief;
+        const brief = { ...saved, ...Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined)) };
         const p = await restylePlan(owner, planId, { brief, fresh: !!newShotList });
         return { ok: true, result: { planId, brief: p.brief, direction: p.direction && { ...p.direction, shots: p.direction.shots.map((x) => x.query) } } };
       }
-      case "set_release_date": { const p = await updatePlan(owner, a.planId, { releaseDate: a.releaseDate }); return { ok: true, result: { planId: p.planId, releaseDate: p.releaseDate } }; }
+      case "set_campaign_dates": { const p = await updatePlan(owner, a.planId, { campaign: { start: a.start, end: a.end } }); return { ok: true, result: { planId: p.planId, campaign: p.campaign } }; }
     }
   } catch (err) {
     if (err instanceof UserError) return { ok: false, result: { error: err.message } };
@@ -119,7 +120,7 @@ async function runTool(user: User, name: string, raw: unknown): Promise<{ ok: bo
 
 function compactPlan(p: NonNullable<Awaited<ReturnType<typeof getPlan>>>) {
   return {
-    planId: p.planId, song: p.song, releaseDate: p.releaseDate,
+    planId: p.planId, song: p.song, campaign: p.campaign,
     look: p.direction && { vibe: p.direction.vibe, lyricStyle: p.direction.lyricStyle, font: p.direction.font, grade: p.direction.grade, pace: p.direction.pace, background: p.direction.background, rationale: p.direction.rationale },
     markets: p.markets.map((m) => ({ market: m.market, localNote: m.localNote, posts: m.posts.map((x, index) => ({ index, day: x.day, time: x.time, template: x.template, hook: x.hook, caption: x.caption, status: (x as { status?: string }).status })) })),
   };
