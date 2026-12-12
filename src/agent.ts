@@ -36,7 +36,7 @@ const inputs = {
   set_look: z.object({
     planId: z.string(),
     vibe: z.enum([...VIBES, "auto"]).optional(), lyricStyle: z.enum([...LYRIC_STYLES, "auto"]).optional(), font: z.enum([...FONTS, "auto"]).optional(),
-    grade: z.enum([...GRADES, "auto"]).optional(), pace: z.enum([...PACES, "auto"]).optional(), background: z.enum(["footage", "gradient"]).optional(),
+    grade: z.enum([...GRADES, "auto"]).optional(), pace: z.enum([...PACES, "auto"]).optional(), background: z.enum(["footage", "clips", "gradient"]).optional(), caption: z.enum(["clean", "box", "auto"]).optional(),
     footageNotes: z.string().max(300).optional(), aiLabel: z.boolean().optional(), newShotList: z.boolean().optional(),
   }),
 };
@@ -50,9 +50,9 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
     input_schema: obj({ songId: { type: "string" }, template: { type: "string", enum: TEMPLATE_IDS }, count: { type: "integer" }, language: { type: "string" } }, ["songId", "template", "count"]) },
   { name: "list_plans", description: "List the user's release-week plans (id, song, markets, release date).", input_schema: obj({}) },
   { name: "get_plan", description: "Get a full plan: every market's posts with index, day (-3..6, 0 = release day), local time, template, hook, caption and status.", input_schema: obj({ planId: { type: "string" } }, ["planId"]) },
-  { name: "set_look", description: `Change how a plan's videos look (the creative brief). Only pass what the user asked to change; other choices keep their current value. vibe: ${VIBES.join(", ")} (a complete preset). lyricStyle: wipe, karaoke (word by word), kinetic (one big word at a time), stack. font: bold, condensed (poster), editorial (serif italic), marker, mono. grade: ${GRADES.join(", ")}. pace: calm (cut every 2 bars), groove (every bar), frantic (every 2 beats). "auto" lets the creative director decide. footageNotes describes what the footage should show; changing it, or newShotList, writes a new shot list (~10 s). aiLabel shows an 'AI-assisted' tag on the videos. Returns the new direction; videos rebuild when the user syncs them in the Videos tab.`,
+  { name: "set_look", description: `Change how a plan's videos look (the creative brief). Only pass what the user asked to change; other choices keep their current value. vibe: ${VIBES.join(", ")} (a complete preset). lyricStyle: wipe, karaoke (word by word), kinetic (one big word at a time), stack. font: bold, condensed (poster), editorial (serif italic), marker, mono. grade: ${GRADES.join(", ")}. pace: calm (cut every 2 bars), groove (every bar), frantic (every 2 beats). "auto" lets the creative director decide. footageNotes describes what the footage should show; changing it, or newShotList, writes a new shot list (~10 s). background: footage (stock clips), clips (the artist's own uploaded clips, cut to the beat), gradient. caption: clean (white text on the video) or box. aiLabel shows an 'AI-assisted' tag on the videos. Returns the new direction.`,
     input_schema: obj({ planId: { type: "string" }, vibe: { type: "string", enum: [...VIBES, "auto"] }, lyricStyle: { type: "string", enum: [...LYRIC_STYLES, "auto"] }, font: { type: "string", enum: [...FONTS, "auto"] },
-      grade: { type: "string", enum: [...GRADES, "auto"] }, pace: { type: "string", enum: [...PACES, "auto"] }, background: { type: "string", enum: ["footage", "gradient"] },
+      grade: { type: "string", enum: [...GRADES, "auto"] }, pace: { type: "string", enum: [...PACES, "auto"] }, background: { type: "string", enum: ["footage", "clips", "gradient"] }, caption: { type: "string", enum: ["clean", "box", "auto"] },
       footageNotes: { type: "string" }, aiLabel: { type: "boolean" }, newShotList: { type: "boolean" } }, ["planId"]) },
   { name: "create_plan", description: `Create a new release-week plan for a song in one or more markets (${MARKET_CODES.join(", ")}). Takes 10-20 seconds. releaseDate is YYYY-MM-DD.`,
     input_schema: obj({ songId: { type: "string" }, markets: { type: "array", items: { type: "string", enum: MARKET_CODES } }, postsPerMarket: { type: "integer" }, releaseDate: { type: "string" } }, ["songId", "markets"]) },
@@ -65,7 +65,7 @@ const SYSTEM = `You are the Earcut agent inside Earcut Studio. Earcut turns one 
 You help a label marketer or artist manager: find hooks, plan the release week per market, and edit posts. Use the tools to act; don't just describe what you would do.
 - Hooks and captions are written natively per market (adapted, not translated). Never invent facts about the artist.
 - When a request is about "the song" or "the plan", use the selected ones from the context line if given.
-- Every planned post becomes a video in the Videos tab, built from the plan's creative direction (look and shot list). You can change the look with set_look ("make it more cinematic", "word-by-word lyrics", "show the sea"); then tell the user to press Sync with plan in Videos. Rendering MP4s is done there too, not by you.
+- Every planned post becomes a video in the Videos tab, built from the plan's creative direction (look and shot list). You can change the look with set_look ("make it more cinematic", "word-by-word lyrics", "show the sea"); videos rebuild automatically in the Videos tab. To edit the artist's own footage, they upload clips in the Clips tab, then you set background "clips". Rendering MP4s is done there too, not by you.
 - You never publish or schedule anything on social platforms. Approving a post only changes its status in Earcut.
 - Keep replies short: one or two sentences plus what changed. The UI shows tool results as cards, so don't repeat whole plans.`;
 

@@ -61,9 +61,8 @@ async function searchPixabay(q: string): Promise<Clip[]> {
     .map(({ h, file }) => ({ id: `pixabay-${h.id}`, src: file.url, duration: h.duration, author: h.user, page: h.pageURL, query: q }));
 }
 
-async function search(query: string): Promise<Clip[]> {
-  const provider = pixabayKey() ? "pixabay" : "pexels";
-  const q = query.toLowerCase().replace(/\s+/g, " ").trim();
+// One provider's results for a query, cached 7 days (Pixabay asks for at least 24 h).
+async function searchOne(provider: "pixabay" | "pexels", q: string): Promise<Clip[]> {
   const key = `${provider}:${q}`;
   const [cached] = await db()`select results from footage_cache where query = ${key} and fetched_at > now() - interval '7 days'`;
   if (cached) return cached.results as Clip[];
@@ -78,12 +77,23 @@ async function search(query: string): Promise<Clip[]> {
   return clips;
 }
 
+// Every connected library is searched; results are interleaved so a shot mixes sources.
+async function search(query: string): Promise<Clip[]> {
+  const q = query.toLowerCase().replace(/\s+/g, " ").trim();
+  const providers = [...(pixabayKey() ? ["pixabay" as const] : []), ...(pexelsKey() ? ["pexels" as const] : [])];
+  const lists = (await Promise.allSettled(providers.map((p) => searchOne(p, q)))).flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const mixed: Clip[] = [];
+  for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (l[i]) mixed.push(l[i]);
+  return mixed;
+}
+
 // Up to 3 clips per shot, in shot order; shots that find nothing are skipped.
 export async function footageFor(shots: Shot[]): Promise<Clip[][]> {
   if (!footageConfigured() || !shots.length) return [];
   const results = await Promise.allSettled(shots.map((s) => search(s.query)));
   if (results.some((r) => r.status === "rejected")) console.warn("some footage searches failed");
-  return results.flatMap((r) => (r.status === "fulfilled" && r.value.length ? [r.value.slice(0, 3)] : []));
+  // up to 4 per shot, picked at random from the top results so videos of the same plan differ
+  return results.flatMap((r) => (r.status === "fulfilled" && r.value.length ? [r.value.slice(0, 8).sort(() => Math.random() - 0.5).slice(0, 4)] : []));
 }
 
 const clipName = (src: string) => createHash("sha256").update(src).digest("hex").slice(0, 32) + ".mp4";
