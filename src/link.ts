@@ -81,6 +81,18 @@ export async function spotifyMeta(url: string): Promise<SongMeta> {
   return { ...clean, lyrics: undefined, artwork: og.artwork };
 }
 
+// YouTube's oEmbed endpoint still answers when downloads are bot-blocked: enough for title and artist.
+export async function youtubeMeta(url: string): Promise<SongMeta | undefined> {
+  try {
+    const res = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return undefined;
+    const o = (await res.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
+    if (!o.title) return undefined;
+    const clean = await cleanMeta({ title: o.title, uploader: o.author_name });
+    return { ...clean, lyrics: undefined, artwork: o.thumbnail_url };
+  } catch { return undefined; }
+}
+
 // YouTube / SoundCloud: download the best audio as MP3 into `dest`.
 export async function fetchAudio(url: string, dest: string): Promise<SongMeta> {
   const dir = await mkdtemp(join(tmpdir(), "earcut-link-"));
@@ -99,7 +111,10 @@ export async function fetchAudio(url: string, dest: string): Promise<SongMeta> {
     } catch (err) {
       const text = String((err as { stderr?: string }).stderr ?? (err as Error).message);
       if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new LinkError("Link import isn't available on this server yet. Upload the file instead.", 503);
-      if (/sign in to confirm|not a bot/i.test(text)) throw new LinkError("YouTube blocked the download from our server. Try a SoundCloud link, or upload the file.", 502);
+      if (/sign in to confirm|not a bot/i.test(text)) {
+        const metadata = await youtubeMeta(url);
+        throw new LinkError(metadata ? "YouTube won't let us download it, so we filled in the details. Add the song file to finish." : "YouTube won't let us download it. Upload the file instead.", 422, metadata ? { metadata, platform: "youtube" } : undefined);
+      }
       if (/private|unavailable|not available|removed/i.test(text)) throw new LinkError("That track is private or unavailable.");
       if (/duration|does not pass filter/i.test(text)) throw new LinkError("Only tracks up to 15 minutes (and no live streams) can be imported.");
       throw new LinkError("Couldn't fetch audio from that link. Upload the file instead.", 502);
