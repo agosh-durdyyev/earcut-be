@@ -4,7 +4,7 @@ import { getPlan, isId, UserError } from "./store.js";
 import { signedLink } from "./media.js";
 import { findBrandKit, type BrandPalette } from "./brand.js";
 import type { Direction, Look } from "./look.js";
-import { footageFor, type Clip } from "./footage.js";
+import { footageFor, localizeFootage, type Clip } from "./footage.js";
 
 // VideoSpec: every video is JSON. Templates are pure functions song + post + style -> spec.
 // Remotion (in earcut-dashboard/src/video) draws any spec; the server renders the same component.
@@ -44,7 +44,7 @@ export type VideoSpec = {
   market?: string;
   source?: { hook: string; caption: string; template: string; look?: string }; // the post (and look) this was built from; a change triggers a new version
 };
-export type SpecLook = Omit<Look, "vibe" | "pace"> & { vibe: string };
+export type SpecLook = Omit<Look, "vibe" | "pace"> & { vibe: string; aiLabel?: boolean };
 export type FootageCut = { src: string; from: number; to: number; offset: number };
 
 const PALETTES: [string, string][] = [["#222222", "#3b5a2a"], ["#1d2a33", "#3f7f8f"], ["#2a2233", "#6a5c8f"], ["#332a1d", "#a8873f"], ["#331d24", "#8f3f55"], ["#1f2b24", "#2f6f55"]];
@@ -129,7 +129,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
   let footage: FootageCut[] | undefined;
   let credits: VideoSpec["credits"];
   if (direction) {
-    style.look = { vibe: direction.vibe, font: direction.font, lyricStyle: direction.lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, vignette: direction.vignette };
+    style.look = { vibe: direction.vibe, font: direction.font, lyricStyle: direction.lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, vignette: direction.vignette, aiLabel: direction.aiLabel };
     style.filter = "none";
     style.pulse = direction.pace === "frantic" ? 0.06 : direction.pace === "calm" ? 0.02 : 0.035;
     if (pools.length) {
@@ -190,6 +190,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   const build = async () => {
     if (direction?.background === "footage") pools ??= await footageFor(direction.shots).catch(() => []);
     const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools);
+    if (spec.footage) spec.footage = await localizeFootage(spec.footage);
     return palette ? applyBrandPalette(spec, palette) : spec;
   };
   const [existing] = await db()`select id from videos where plan_id = ${planId} and market = ${market} and post_index = ${index} and owner_id = ${owner}`;

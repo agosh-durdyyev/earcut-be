@@ -93,6 +93,7 @@ export async function fetchAudio(url: string, dest: string): Promise<SongMeta> {
         "--max-filesize", "80M", "--match-filters", "duration<=900 & !is_live",
         "--dump-json", "--no-simulate",
         "-o", join(dir, "%(id)s.%(ext)s"),
+        ...(process.env.YTDLP_PROXY ? ["--proxy", process.env.YTDLP_PROXY] : []), // e.g. a residential proxy if YouTube blocks the server
         "--", url,
       ], { timeout: 150_000, maxBuffer: 32 * 1024 * 1024 }));
     } catch (err) {

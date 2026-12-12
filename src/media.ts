@@ -30,7 +30,7 @@ export async function fileSize(file: string) {
 export async function serveAudio(file: string, range?: string) {
   const size = await fileSize(file);
   if (!size) return Response.json({ error: "audio not found" }, { status: 404 });
-  const type = file.endsWith(".wav") ? "audio/wav" : file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
+  const type = file.endsWith(".mp4") ? "video/mp4" : file.endsWith(".wav") ? "audio/wav" : file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
   const headers = new Headers({ "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=3600" });
   let start = 0;
   let end = size - 1;

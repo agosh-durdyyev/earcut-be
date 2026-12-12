@@ -7,7 +7,7 @@ import { analyzeSong, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
 import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
-import { footageConfigured } from "./footage.js";
+import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, saveVideoVersion, videoForPost } from "./video.js";
@@ -375,19 +375,19 @@ app.get("/media/pack/:id", async (c) => {
     join video_versions vv on vv.video_id = v.id and vv.version = v.current_version
     where v.plan_id = ${id} and v.status = 'ready' and v.file is not null and v.rendered_version = v.current_version order by v.market, v.post_index`;
   const zip = new ZipArchive({ store: true }); // MP4s don't compress further
-  const lines = ["market,post,day,time,template,hook,caption,file"];
+  const lines = ["market,post,day,time,template,hook,caption,file,ai_label"];
   const data = plan.data as { markets: { market: string; posts: { day: number; time: string; template: string; hook: string; caption: string }[] }[] };
   const csv = (x: unknown) => `"${String(x ?? "").replace(/"/g, '""')}"`;
   for (const v of vids) {
     const name = `${v.market}/${v.post_index + 1}-${v.template}.mp4`;
     zip.file(v.file, { name });
     const p = data.markets.find((m) => m.market === v.market)?.posts[v.post_index];
-    lines.push([v.market, v.post_index + 1, p?.day, p?.time, v.template, p?.hook, p?.caption, name].map(csv).join(","));
+    lines.push([v.market, v.post_index + 1, p?.day, p?.time, v.template, p?.hook, p?.caption, name, "AI-assisted: turn on the platform's AI-generated content label"].map(csv).join(","));
   }
   zip.append(lines.join("\n") + "\n", { name: "schedule.csv" });
   const credits = new Map<string, string>();
   for (const v of vids) for (const cr of (v.credits ?? []) as { author: string; page: string }[]) credits.set(cr.page, cr.author);
-  const readme = ["Made with Earcut. Captions and times are suggestions: review before posting. If a video uses an AI voice, turn on the platform's AI-generated content setting when you post it."];
+  const readme = ["Made with Earcut. Hooks, captions, edits and any voice are AI-assisted: when you post, turn on the platform's AI-generated content label (TikTok: 'AI-generated content'; Instagram: 'AI info'; YouTube: 'Altered or synthetic content'). Captions and times are suggestions: review before posting."];
   if (credits.size) readme.push("", "Stock footage from Pexels (pexels.com), free to use. Thanks to:", ...[...credits].map(([page, author]) => `- ${author}: ${page}`));
   zip.append(readme.join("\n") + "\n", { name: "README.txt" });
   void zip.finalize();
@@ -396,6 +396,15 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+// Stock footage copies: public stock clips, content-addressed names, so no signature needed.
+app.get("/media/clip/:name", async (c) => {
+  const name = c.req.param("name");
+  if (!isClipName(name)) return c.json({ error: "not found" }, 404);
+  const res = await serveAudio(join(CLIP_DIR, name), c.req.header("range"));
+  if (res.ok || res.status === 206) res.headers.set("cache-control", "public, max-age=604800, immutable");
+  return res;
+});
+
 app.get("/media/audio/:songId", async (c) => {
   const id = c.req.param("songId");
   if (!verifyLink("audio", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);

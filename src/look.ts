@@ -33,6 +33,7 @@ export type Shot = { concept: string; query: string };
 export type Direction = Look & {
   id: string; // hash of everything that shapes the videos; a change makes new versions
   background: (typeof BACKGROUNDS)[number];
+  aiLabel?: boolean;
   shots: Shot[];
   rationale: string;
 };
@@ -54,6 +55,7 @@ export const BriefSchema = z.object({
   grade: z.enum([...GRADES, "auto"]).default("auto"),
   pace: z.enum([...PACES, "auto"]).default("auto"),
   background: z.enum(BACKGROUNDS).default("footage"),
+  aiLabel: z.boolean().default(false).describe("Burn a small 'AI-assisted' tag into the video"),
   footageNotes: z.string().max(300).optional().describe("The user's own words about what the visuals should show"),
 });
 export type Brief = z.infer<typeof BriefSchema>;
@@ -108,7 +110,7 @@ export type SongFacts = { title: string; artist: string; genre?: string; bpm?: n
 
 export async function directLook(song: SongFacts, brief: Brief): Promise<Direction> {
   const fixed = (Object.entries(brief) as [string, unknown][])
-    .filter(([k, v]) => k !== "footageNotes" && k !== "background" && v !== "auto");
+    .filter(([k, v]) => k !== "footageNotes" && k !== "background" && k !== "aiLabel" && v !== "auto");
   const prompt = [
     `Song: ${JSON.stringify(song.title)} by ${JSON.stringify(song.artist)}${song.genre ? `, genre ${song.genre}` : ""}.`,
     song.bpm ? `Tempo: ${Math.round(song.bpm)} BPM. ${song.energy ?? ""}` : "",
@@ -148,7 +150,7 @@ export async function directLook(song: SongFacts, brief: Brief): Promise<Directi
   }
   const look = resolveLook(brief, picked);
   const shots = picked.shots.slice(0, 8).map((s) => ({ concept: s.concept.slice(0, 200), query: s.query.slice(0, 60) }));
-  const body = { ...look, background: brief.background, shots };
+  const body = { ...look, background: brief.background, aiLabel: brief.aiLabel, shots };
   const id = createHash("sha256").update(JSON.stringify(body)).digest("hex").slice(0, 12);
   return { id, ...body, rationale: picked.rationale.slice(0, 400) };
 }
@@ -158,7 +160,7 @@ export function restyle(prev: Direction, brief: Brief): Direction {
   // A new vibe brings its whole preset; Auto fields only inherit from the previous look when the vibe stays.
   const base = brief.vibe !== "auto" && brief.vibe !== prev.vibe ? { vibe: brief.vibe, ...VIBE_PRESETS[brief.vibe] } : prev;
   const look = resolveLook(brief, base);
-  const body = { ...look, background: brief.background, shots: prev.shots };
+  const body = { ...look, background: brief.background, aiLabel: brief.aiLabel, shots: prev.shots };
   const id = createHash("sha256").update(JSON.stringify(body)).digest("hex").slice(0, 12);
   return { id, ...body, rationale: prev.rationale };
 }
