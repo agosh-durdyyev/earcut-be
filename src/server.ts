@@ -465,7 +465,7 @@ app.post("/pack", (c) => c.json({ error: "not implemented yet" }, 501));
 app.post("/render", (c) => c.json({ error: "not implemented yet" }, 501));
 
 const port = Number(process.env.PORT ?? 8787);
-serve({ fetch: app.fetch, port }, () => {
+const server = serve({ fetch: app.fetch, port }, () => {
   console.log(`earcut-be on http://localhost:${port}`);
   void resumeRenders();
   if (telegramConfigured()) {
@@ -473,3 +473,6 @@ serve({ fetch: app.fetch, port }, () => {
     setInterval(() => void deliverRegistrations(), 15_000).unref();
   }
 });
+
+// Railway stops the old container with SIGTERM on every deploy: exit cleanly so it isn't reported as a crash.
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 8000).unref(); });

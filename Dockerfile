@@ -18,4 +18,4 @@ COPY . .
 # download the browser at build time, not on the first render
 RUN node --input-type=module -e "import { ensureBrowser } from '@remotion/renderer'; await ensureBrowser();"
 ENV NODE_ENV=production
-CMD ["npm", "start"]
+CMD ["node", "--import", "tsx", "src/server.ts"]
