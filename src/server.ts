@@ -9,6 +9,7 @@ import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
+import { addLyrics } from "./lyrics.js";
 import { editSequence, sequencePatch } from "./video-sequence.js";
 import { addClip, deleteClip, listClips, userClipFile } from "./clips.js";
 import { agentRoutes } from "./agent.js";
@@ -155,9 +156,11 @@ app.post("/analyze", async (c) => {
     const tags = await readFileTags(file, audio.name);
     const title = (typeof form.title === "string" && form.title.trim()) || tags.title || null;
     const artist = (typeof form.artist === "string" && form.artist.trim()) || tags.artist || null;
-    await db()`insert into songs (id, owner_id, title, artist, file, analysis)
-      values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)})`;
-    return c.json(pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }));
+    const lyricsFrom = await addLyrics(analysis, { title, artist }, file);
+    const source = lyricsFrom ? { lyricsFrom } : null;
+    await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
+      values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)}, ${source ? db().json(source as never) : null})`;
+    return c.json({ ...pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }), source });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 422);
   }
@@ -181,7 +184,8 @@ app.post("/analyze-link", async (c) => {
       const lyrics = (typeof body.lyrics === "string" && body.lyrics.trim()) || meta.lyrics;
       const analysis = await analyzeSong(file, { lyrics, hookLengthSec: Number(body.hookLength) || undefined });
       const title = meta.title?.slice(0, 200) || null, artist = meta.artist?.slice(0, 200) || null;
-      const source = { url, platform, artwork: meta.artwork, genre: meta.genre, lyricsFrom: body.lyrics?.trim() ? "user" : meta.lyrics ? "description" : null };
+      const found = await addLyrics(analysis, { title, artist }, file);
+      const source = { url, platform, artwork: meta.artwork, genre: meta.genre, lyricsFrom: body.lyrics?.trim() ? "user" : meta.lyrics ? "description" : found };
       await db()`insert into songs (id, owner_id, title, artist, file, analysis, source)
         values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)}, ${db().json(source as never)})`;
       return c.json({ ...pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }), source });
@@ -208,6 +212,19 @@ app.get("/songs/:id", async (c) => {
 });
 
 // PATCH /songs/:id  { hook?: {start,end}, lyrics?: string }  — user moves the hook handles or edits lyrics
+// Find lyrics for a song that has none (LRCLIB, then transcription of the best part).
+app.post("/songs/:id/find-lyrics", async (c) => {
+  const song = await loadSong(c.req.param("id"), c.get("user"));
+  if (!song) return c.json({ error: "song not found" }, 404);
+  const prev = song.lyrics;
+  song.lyrics = [];
+  const from = await addLyrics(song, { title: song.title, artist: song.artist }, song.file);
+  if (!from) { song.lyrics = prev; return c.json({ error: "We couldn't find lyrics for this song. Paste them or upload a .txt or .lrc file." }, 404); }
+  await saveSongAnalysis(song);
+  await db()`update songs set source = coalesce(source, '{}'::jsonb) || ${db().json({ lyricsFrom: from } as never)} where id = ${song.songId}`;
+  return c.json({ ...pub(song), lyricsFrom: from });
+});
+
 app.patch("/songs/:id", async (c) => {
   const song = await loadSong(c.req.param("id"), c.get("user"));
   if (!song) return c.json({ error: "song not found" }, 404);

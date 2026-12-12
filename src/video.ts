@@ -120,7 +120,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
       break;
     case "green_screen":
       hookLayers = [bg("s1.bg"), { id: "s1.hook", type: "text", role: "story", text: post.hook, anim: "type", position: "bottom" }];
-      bodyLayers = [bg("s2.bg"), { id: "s2.story", type: "text", role: "story", text: post.hook, anim: "fade", position: "bottom" }, { ...lyricLayer, position: "center" }];
+      bodyLayers = [bg("s2.bg"), ...(post.caption && post.caption !== post.hook ? [{ id: "s2.story", type: "text" as const, role: "story" as const, text: post.caption, anim: "fade" as const, position: "bottom" as const }] : []), { ...lyricLayer, position: "center" }];
       break;
     case "lyric_react":
       hookLayers = [bg("s1.bg"), { id: "s1.react", type: "text", role: "reaction", text: pick(REACTIONS.default), anim: "pop", position: "top" }, { id: "s1.hook", type: "text", role: "hook", text: post.hook, anim: "pop", position: "center" }];
