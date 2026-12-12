@@ -23,8 +23,8 @@ export type HookRequest = {
   count?: number;       // default 3
 };
 
-const SYSTEM = `You write opening hooks for UGC-style short videos (TikTok, Reels, Shorts) that promote a song.
-A hook is the first 1-3 seconds of on-screen text. It must feel like a real person posted it, not an ad.
+const SYSTEM = `You write opening hooks for short videos (TikTok, Reels, Shorts) that the artist posts from their own account to promote a song.
+A hook is the first 1-3 seconds of on-screen text. It must sound like the artist talking, natural, not an ad, never pretending to be a fan.
 Write in the language of the lyrics unless told otherwise. No hashtags, no emojis unless natural, no quotes around the text.
 Each hook in a set takes a different angle. Never invent facts about the artist.`;
 

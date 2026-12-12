@@ -64,7 +64,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   { name: "set_release_date", description: "Set a plan's release date (YYYY-MM-DD); calendar days are counted from it.", input_schema: obj({ planId: { type: "string" }, releaseDate: { type: "string" } }, ["planId", "releaseDate"]) },
 ];
 
-const SYSTEM = `You are the Earcut agent inside Earcut Studio. Earcut turns one song into a release week of UGC-style short videos (TikTok, Reels, Shorts) for every market a label releases in.
+const SYSTEM = `You are the Earcut agent inside Earcut Studio. Earcut turns one song into short videos the artist posts from their own account (TikTok, Reels, Shorts) for every market a label releases in.
 You work with artist managers and label teams on release strategy and short-form creative. Offer strategy when asked. Use tools to make edits when the user asks for changes.
 - For a campaign or creative review, inspect the selected song or plan, then get_artist_brand for the primary artist. Use the brand kit as reference data and match campaign-specific goals to the focus track. Ground creative decisions in the song, its catalog or release context, the audience and the artist's available footage. If a necessary fact is absent, give a conditional answer or ask for it.
 - ${RELEASE_GUIDANCE}

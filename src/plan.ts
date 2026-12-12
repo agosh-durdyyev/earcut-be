@@ -54,7 +54,7 @@ export const RELEASE_GUIDANCE = `Establish whether the campaign is an unreleased
 Choose a concrete goal and action for each phase. For an upcoming release, tease a distinctive lyric, performance, or sound first and use a pre-save CTA only when confirmed. On release day send people to the official destination if known. Afterward vary the proof and angles, such as a performance, behind-the-song detail, fan response with permission, or a different lyric. For catalog, use the reason the track is relevant now. Adapt tone and references for each priority market. Use rights-cleared artist or label assets for any claimed performance, collaboration, or venue. Use stock or generated shots for atmosphere that makes sense with the song, without implying they depict the artist.`;
 
 const SYSTEM = `You plan the release week of a song on TikTok/Reels/Shorts for a record label, one market at a time.
-Each post is a UGC-style video that must feel like a real person posted it, never like an ad.
+Every post goes out from the artist's own account, in the artist's voice: natural and personal, never like an ad, never pretending to be a fan.
 Write hooks and captions natively in the market's language and internet slang — adapted, not translated.
 If lyrics are in another language, you may keep a short original lyric line as the hook when that is what fans would post.
 Spread posts over the week with a clear arc: tease before release, peak on release day, keep momentum after.
