@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, timeLyrics, type Analysis } from "./analyze.js";
+import { authConfigured, currentUser, signInWithGoogle } from "./auth.js";
 import { planRelease, MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
@@ -23,7 +24,23 @@ async function loadSong(id: string): Promise<Song | null> {
 const app = new Hono();
 app.use("*", cors({ origin: (o) => o ?? "*" }));
 
-app.get("/health", (c) => c.json({ ok: true, service: "earcut-be" }));
+app.get("/health", (c) => c.json({ ok: true, service: "earcut-be", auth: authConfigured() }));
+
+// POST /auth/google { credential }  (ID token from Google Identity Services) -> { token, user }
+app.post("/auth/google", async (c) => {
+  const { credential } = (await c.req.json().catch(() => ({}))) as { credential?: string };
+  if (!credential) return c.json({ error: "credential is required" }, 400);
+  try {
+    return c.json(await signInWithGoogle(credential));
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, authConfigured() ? 401 : 503);
+  }
+});
+
+app.get("/auth/me", async (c) => {
+  const user = await currentUser(c);
+  return user ? c.json({ user }) : c.json({ error: "not signed in" }, 401);
+});
 
 // POST /hooks  { artist, title, genre?, lyrics?, template, count? } -> { hooks: Hook[] }
 app.post("/hooks", async (c) => {
