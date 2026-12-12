@@ -143,6 +143,7 @@ export async function migrate() {
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
   await sql`create unique index if not exists brand_kits_owner_artist on brand_kits(owner_id, lower(artist))`;
+  await sql`alter table users add column if not exists role text not null default 'artist'`; // artist | brand
   await sql`alter table songs add column if not exists source jsonb`; // where an imported song came from (link, platform, artwork)
   await sql`alter table videos add column if not exists plan_id uuid references plans(id) on delete cascade`;
   await sql`alter table videos add column if not exists market text`;
@@ -166,4 +167,14 @@ export async function upsertUser(u: User, notifyRegistration = false) {
     await tx`update users set email = ${u.email}, name = ${u.name ?? null}, picture = ${u.picture ?? null}, last_login_at = now() where id = ${u.sub}`;
     return false;
   });
+}
+
+export type Role = "artist" | "brand";
+export const isRole = (r: unknown): r is Role => r === "artist" || r === "brand";
+export async function getRole(userId: string): Promise<Role> {
+  const [r] = await db()`select role from users where id = ${userId}`;
+  return r?.role === "brand" ? "brand" : "artist";
+}
+export async function setRole(userId: string, role: Role) {
+  await db()`update users set role = ${role} where id = ${userId}`;
 }

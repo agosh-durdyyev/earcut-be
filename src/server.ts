@@ -6,7 +6,7 @@ import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
 import { acceptOffer, closeOffer, createOffer, listOffers } from "./offers.js";
-import { db, migrate, upsertUser } from "./db.js";
+import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, setPlanDeal, updatePlan, UserError } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
@@ -92,7 +92,7 @@ app.use("*", async (c, next) => {
 
 // POST /auth/google { credential }  (ID token from Google Identity Services) -> { token, user }
 app.post("/auth/google", async (c) => {
-  const { credential } = (await c.req.json().catch(() => ({}))) as { credential?: string };
+  const { credential, role } = (await c.req.json().catch(() => ({}))) as { credential?: string; role?: string };
   if (!credential) return c.json({ error: "credential is required" }, 400);
   try {
     const result = await signInWithGoogle(credential);
@@ -100,7 +100,8 @@ app.post("/auth/google", async (c) => {
     const created = await upsertUser(result.user, notify);
     knownUsers.add(result.user.sub);
     if (created && notify) void deliverRegistrations();
-    return c.json(result);
+    if (isRole(role)) await setRole(result.user.sub, role);
+    return c.json({ ...result, user: { ...result.user, role: await getRole(result.user.sub) } });
   } catch (err) {
     return c.json({ error: (err as Error).message }, authConfigured() ? 401 : 503);
   }
@@ -114,12 +115,20 @@ app.post("/auth/demo", async (c) => {
     const result = await demoSession(role);
     await upsertUser(result.user, false);
     knownUsers.add(result.user.sub);
+    await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
-    return c.json(result);
+    return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
 });
 
-app.get("/auth/me", (c) => c.json({ user: c.get("user") }));
+app.get("/auth/me", async (c) => c.json({ user: { ...c.get("user"), role: await getRole(c.get("user").sub) } }));
+// Switch between the artist and brand Studio.
+app.patch("/auth/role", async (c) => {
+  const { role } = (await c.req.json().catch(() => ({}))) as { role?: string };
+  if (!isRole(role)) return c.json({ error: "role must be artist or brand" }, 400);
+  await setRole(c.get("user").sub, role);
+  return c.json({ role });
+});
 
 app.get("/brand-kits", async (c) => c.json({ kits: await listBrandKits(c.get("user").sub) }));
 
