@@ -1,3 +1,4 @@
+import { aiShotsConfigured, generateAiShots } from "./aishots.js";
 import { DealSchema, dealContext, type Deal } from "./deal.js";
 import { db } from "./db.js";
 import { MARKETS, planRelease, type MarketCode, type MarketPlan, type TemplateId } from "./plan.js";
@@ -77,6 +78,12 @@ export async function createPlan(owner: string, req: { songId?: string; artist?:
   if (!result.markets.length) throw new Error("planning failed: " + JSON.stringify(result.errors));
   const planId = randomUUID();
   const data: PlanData = { ...result, releaseDate: req.releaseDate, brief, direction, deal };
+  // "AI shots" look: generate the song's shot set now (background; videos switch to it when it's ready).
+  if (brief.background === "ai" && song?.songId && aiShotsConfigured()) {
+    const [row] = await db()`select analysis->'aiShots' as shots, analysis->'aiShotsState'->>'state' as st, analysis->'lyrics' as lyrics from songs where id = ${song.songId}`;
+    if (!(row?.shots as unknown[] | null)?.length && row?.st !== "running")
+      void generateAiShots({ songId: song.songId, title, artist, lyrics: (row?.lyrics as { text: string }[] | null) ?? [] }, { count: 4, facts: kit?.facts, grade: direction.grade });
+  }
   for (const m of data.markets) for (const p of m.posts) p.status = "draft";
   await db()`insert into plans (id, owner_id, song_id, artist, title, data) values (${planId}, ${owner}, ${song?.songId ?? null}, ${artist}, ${title}, ${db().json(data as never)})`;
   return (await getPlan(owner, planId))!;

@@ -16,7 +16,7 @@ export const LYRIC_STYLES = ["wipe", "karaoke", "kinetic", "stack"] as const;
 export const GRADES = ["natural", "film", "bw", "teal_orange", "vhs", "dream", "vivid"] as const;
 export const PACES = ["calm", "groove", "frantic"] as const;
 export const TRANSITIONS = ["cut", "flash", "punch", "fade"] as const;
-export const BACKGROUNDS = ["footage", "clips", "gradient"] as const;
+export const BACKGROUNDS = ["footage", "clips", "ai", "gradient"] as const;
 export const CAPTIONS = ["clean", "box"] as const;
 
 export type Vibe = (typeof VIBES)[number];

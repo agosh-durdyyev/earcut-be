@@ -7,10 +7,10 @@ import { localizeFootage } from "./footage.js";
 
 // AI shots: a small set of generated b-roll shots per song (Google Veo 3.1 Fast on fal), written from the lyrics
 // like a director's shot list. Every video of the song cuts these on the beat; a shot made for a line plays while
-// that line is sung. Billable (~$0.10/s at 720p without audio), so it only runs when the artist asks.
+// that line is sung. Billable (~$0.10/s at 720p without audio: 4 shots x 4 s = ~$1.60 per song), so it only runs when the artist asks.
 
 export const MODEL_ID = "fal-ai/veo3.1/fast";
-export const SHOT_SECONDS = 6;
+export const SHOT_SECONDS = 4; // cuts last 1-2 s, so 4 s shots are enough (Veo allows 4/6/8)
 export const aiShotsConfigured = () => !!process.env.FAL_KEY?.trim();
 
 export type AiShot = { src: string; duration: number; line?: string; prompt: string };
@@ -32,7 +32,7 @@ const Plan = z.object({
 const SYSTEM = `You are the director of photography for a vertical (9:16) music video.
 Write a shot list of short single-take shots that a video model will generate. Each shot must:
 - show the IMAGE or FEELING of a specific lyric line (most shots), or set the mood (a couple of shots);
-- be one continuous action with one camera move, physically plausible, 6 seconds long;
+- be one continuous action with one camera move, physically plausible, 4 seconds long;
 - share one visual world (same place, season, light, palette) so they cut together;
 - avoid real or famous people, identifiable faces looking at the camera, text, logos, brands, gore.
 People may appear as silhouettes, hands, from behind, or out of focus. Prefer strong motion: it looks good cut on the beat.
@@ -80,7 +80,7 @@ export async function planShots(song: { title: string; artist: string; lyrics: {
 // Runs in the background; progress lives on the song (analysis.aiShotsState).
 export async function generateAiShots(song: { songId: string; title: string; artist: string; lyrics: { text: string }[]; lrc?: string },
   opts: { count?: number; grade?: string; notes?: string; facts?: string } = {}) {
-  const total = Math.min(Math.max(opts.count ?? 8, 2), 12);
+  const total = Math.min(Math.max(opts.count ?? 4, 2), 8);
   const started = new Date().toISOString();
   await setState(song.songId, { state: "running", done: 0, total, startedAt: started });
   try {

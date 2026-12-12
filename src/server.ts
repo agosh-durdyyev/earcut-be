@@ -535,7 +535,7 @@ app.post("/songs/:id/ai-shots", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { count?: number; notes?: string; grade?: string };
   const kit = song.artist ? await findBrandKit(user.sub, song.artist) : null;
   void generateAiShots({ songId: song.songId, title: song.title ?? "Untitled", artist: song.artist ?? "", lyrics: song.lyrics, lrc: song.lrc },
-    { count: Number(body.count) || 8, notes: typeof body.notes === "string" ? body.notes : undefined, grade: typeof body.grade === "string" ? body.grade : undefined, facts: kit?.facts });
+    { count: Number(body.count) || 4, notes: typeof body.notes === "string" ? body.notes : undefined, grade: typeof body.grade === "string" ? body.grade : undefined, facts: kit?.facts });
   return c.json({ ok: true, state: "running" }, 202);
 });
 
