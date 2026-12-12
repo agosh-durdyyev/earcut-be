@@ -21,6 +21,16 @@ Templates: `pov_text`, `reply_to_fan`, `green_screen`, `lyric_react`.
 Hook angles: `relatable`, `curiosity`, `lyric_spotlight`, `challenge`, `story`.
 Every video carries `label: "ai_assisted" | "human_filmed" | "mixed"`.
 
+## Auth and storage
+
+- Every endpoint except `GET /health`, `POST /auth/google` and `GET /markets` needs `Authorization: Bearer <token>`.
+  Get the token from `POST /auth/google { credential }` (Google Identity Services ID token) → `{ token, user }`. Tokens last 7 days.
+- Data lives in Railway Postgres (`DATABASE_URL`); schema is created on boot by `src/db.ts`.
+  Tables: users, songs, plans, brand_kits, videos, video_versions, approvals.
+- Songs and plans belong to the user who created them. Other users get `404`.
+- Audio and renders are stored on a Railway volume mounted at `/app/uploads`.
+- `GET /songs` and `GET /plans` list the signed-in user's items, newest first.
+
 ## Song
 
 ```ts
