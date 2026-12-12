@@ -1,6 +1,6 @@
 # earcut-be
 
-API and video engine for **Earcut** — drop a song, get a week of TikToks. Built at HACKSTAGE 2026.
+API and video engine for **Earcut** — drop a song, get a week of TikToks.
 
 - Claude (`claude-opus-5-5`) writes hooks and plans Release Packs
 - Song analysis (beats, hook section, timed lyrics) — in progress
