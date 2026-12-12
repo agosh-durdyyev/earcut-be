@@ -184,7 +184,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
     style, beats,
     scenes: [{ id: "s1", role: "hook", start: 0, end: hookEnd, layers: hookLayers }, { id: "s2", role: "body", start: hookEnd, end: endStart, layers: bodyLayers }, endcard],
     label: "ai_assisted",
-    source: { visuals: `lines2:${song.video ? 0 : song.aiShots?.length ?? 0}`, hook: post.hook, caption: post.caption, template: post.template, look: direction?.id },
+    source: { visuals: `lines3:${song.video ? 0 : song.aiShots?.length ?? 0}`, hook: post.hook, caption: post.caption, template: post.template, look: direction?.id },
   };
 }
 
@@ -290,7 +290,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
   const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
   const hasFootage = !!v.spec.footage?.length || !direction;
-  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === `lines2:${song.video ? 0 : song.aiShots?.length ?? 0}:${dealKey(deal)}`;
+  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === `lines3:${song.video ? 0 : song.aiShots?.length ?? 0}:${dealKey(deal)}`;
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
   const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : await build();
