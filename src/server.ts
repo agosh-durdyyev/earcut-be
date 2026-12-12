@@ -8,9 +8,10 @@ import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth
 import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, updatePlan, UserError } from "./store.js";
 import { agentRoutes } from "./agent.js";
+import { getVideo, listVideos, verifyAudio, videoForPost } from "./video.js";
 import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -48,7 +49,7 @@ app.get("/health", async (c) => {
 const knownUsers = new Set<string>(); // users already upserted by this process
 const OPEN = new Set(["/health", "/auth/google", "/markets"]);
 app.use("*", async (c, next) => {
-  if (c.req.method === "OPTIONS" || OPEN.has(c.req.path)) return next();
+  if (c.req.method === "OPTIONS" || OPEN.has(c.req.path) || c.req.path.startsWith("/media/")) return next();
   const user = await currentUser(c);
   if (!user) return c.json({ error: "sign in required" }, 401);
   if (!knownUsers.has(user.sub)) { await upsertUser(user); knownUsers.add(user.sub); }
@@ -183,6 +184,36 @@ app.patch("/plan/:id/posts", async (c) => {
 });
 
 app.route("/agent", agentRoutes);
+
+// Videos: one per planned post. POST /videos { planId, market, index } -> video with its VideoSpec
+app.post("/videos", async (c) => {
+  const b = (await c.req.json().catch(() => ({}))) as { planId?: string; market?: string; index?: number };
+  if (!b.planId || !b.market || b.index === undefined) return c.json({ error: "planId, market and index are required" }, 400);
+  try { return c.json(await videoForPost(c.get("user").sub, b.planId, b.market, Number(b.index))); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+});
+app.get("/videos", async (c) => c.json({ videos: await listVideos(c.get("user").sub, c.req.query("planId")) }));
+app.get("/videos/:id", async (c) => {
+  const v = await getVideo(c.get("user").sub, c.req.param("id"));
+  return v ? c.json(v) : c.json({ error: "video not found" }, 404);
+});
+
+// Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+app.get("/media/audio/:songId", async (c) => {
+  const id = c.req.param("songId");
+  if (!verifyAudio(id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
+  const [r] = await db()`select file from songs where id = ${id}`;
+  if (!r) return c.json({ error: "not found" }, 404);
+  const { size } = await stat(r.file);
+  const type = r.file.endsWith(".wav") ? "audio/wav" : r.file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
+  const m = /bytes=(\d*)-(\d*)/.exec(c.req.header("range") ?? "");
+  const headers: Record<string, string> = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=3600" };
+  if (m) {
+    const start = m[1] ? Number(m[1]) : 0, end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    return new Response(Readable.toWeb(createReadStream(r.file, { start, end })) as ReadableStream, { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1) } });
+  }
+  return new Response(Readable.toWeb(createReadStream(r.file)) as ReadableStream, { headers: { ...headers, "content-length": String(size) } });
+});
 
 app.post("/pack", (c) => c.json({ error: "not implemented yet" }, 501));
 app.post("/render", (c) => c.json({ error: "not implemented yet" }, 501));

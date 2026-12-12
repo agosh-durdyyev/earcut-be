@@ -99,6 +99,10 @@ export async function migrate() {
   await sql`create index if not exists chats_owner on chats(owner_id, updated_at desc)`;
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;
+  await sql`alter table videos add column if not exists plan_id uuid references plans(id) on delete cascade`;
+  await sql`alter table videos add column if not exists market text`;
+  await sql`alter table videos add column if not exists post_index int`;
+  await sql`create unique index if not exists videos_post on videos(plan_id, market, post_index) where plan_id is not null`;
   await sql`create index if not exists videos_owner on videos(owner_id, created_at desc)`;
 }
 
