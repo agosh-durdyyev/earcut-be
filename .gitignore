@@ -1,0 +1,9 @@
+node_modules
+.env
+.env.*
+!.env.example
+renders/
+uploads/
+*.mp3
+*.wav
+*.mp4
