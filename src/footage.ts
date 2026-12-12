@@ -89,6 +89,8 @@ export async function searchCommons(query: string): Promise<Clip[]> {
   return pages.flatMap((p) => {
     const i = p.imageinfo?.[0];
     if (!i || !/^video\//.test(i.mime) || !i.duration || i.duration < 4 || i.size > 80e6 || Math.min(i.width, i.height) < 640) return [];
+    // Not footage: logos, idents, intros, title cards, maps, diagrams, screen recordings, animations.
+    if (/logo|ident|intro|outro|title ?card|emblem|flag|icon|map|diagram|chart|screen ?(cast|record)|animation|animated|rendering|render|3d|cgi|slideshow|timelapse of (a )?(map|graph)/i.test(p.title)) return [];
     const license = i.extmetadata?.LicenseShortName?.value ?? "";
     if (/nc|nd/i.test(license.replace(/cc0/i, ""))) return []; // no non-commercial / no-derivatives
     return [{ id: `commons:${p.title}`, src: i.url, duration: Math.min(i.duration, 30), author: `${strip(i.extmetadata?.Artist?.value) || "Wikimedia Commons"} (${license || "free licence"})`, page: i.descriptionurl, query, portrait: i.height > i.width }];
