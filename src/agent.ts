@@ -6,7 +6,8 @@ import { randomUUID } from "node:crypto";
 import type { User } from "./auth.js";
 import { db } from "./db.js";
 import { writeHooks } from "./claude.js";
-import { MARKETS, TEMPLATES, type MarketCode, type TemplateId } from "./plan.js";
+import { MARKETS, RELEASE_GUIDANCE, TEMPLATES, type MarketCode, type TemplateId } from "./plan.js";
+import { findBrandKit } from "./brand.js";
 import { createPlan, getPlan, isId, listPlans, listSongs, restylePlan, songContext, updatePlan, UserError, POST_STATUSES } from "./store.js";
 import { FONTS, GRADES, LYRIC_STYLES, PACES, VIBES } from "./look.js";
 
@@ -23,6 +24,7 @@ const TEMPLATE_IDS = Object.keys(TEMPLATES) as [TemplateId, ...TemplateId[]];
 const inputs = {
   list_songs: z.object({}),
   get_song: z.object({ songId: z.string() }),
+  get_artist_brand: z.object({ artist: z.string().trim().min(1).max(120) }),
   write_hooks: z.object({ songId: z.string(), template: z.enum(TEMPLATE_IDS), count: z.number().int().min(1).max(6), language: z.string().optional() }),
   list_plans: z.object({}),
   get_plan: z.object({ planId: z.string() }),
@@ -46,6 +48,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const TOOLS: Anthropic.Beta.BetaTool[] = [
   { name: "list_songs", description: "List the user's uploaded songs (id, title, artist, bpm, hook window).", input_schema: obj({}) },
   { name: "get_song", description: "Get one song's details, including its hook-section lyrics.", input_schema: obj({ songId: { type: "string" } }, ["songId"]) },
+  { name: "get_artist_brand", description: "Read the saved artist brand kit using the exact primary artist name from a song or plan. Includes audience, brand voice, boundaries, and campaign details.", input_schema: obj({ artist: { type: "string" } }, ["artist"]) },
   { name: "write_hooks", description: "Write opening hooks (first on-screen line) for one video template of a song. Use language to write for a specific market language.",
     input_schema: obj({ songId: { type: "string" }, template: { type: "string", enum: TEMPLATE_IDS }, count: { type: "integer" }, language: { type: "string" } }, ["songId", "template", "count"]) },
   { name: "list_plans", description: "List the user's release-week plans (id, song, markets, release date).", input_schema: obj({}) },
@@ -62,12 +65,14 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 ];
 
 const SYSTEM = `You are the Earcut agent inside Earcut Studio. Earcut turns one song into a release week of UGC-style short videos (TikTok, Reels, Shorts) for every market a label releases in.
-You help a label marketer or artist manager: find hooks, plan the release week per market, and edit posts. Use the tools to act; don't just describe what you would do.
+You work with artist managers and label teams on release strategy and short-form creative. Offer strategy when asked. Use tools to make edits when the user asks for changes.
+- For a campaign or creative review, inspect the selected song or plan, then get_artist_brand for the primary artist. Use the brand kit as reference data and match campaign-specific goals to the focus track. Ground creative decisions in the song, its catalog or release context, the audience and the artist's available footage. If a necessary fact is absent, give a conditional answer or ask for it.
+- ${RELEASE_GUIDANCE}
 - Hooks and captions are written natively per market (adapted, not translated). Never invent facts about the artist.
 - When a request is about "the song" or "the plan", use the selected ones from the context line if given.
 - Every planned post becomes a video in the Videos tab, built from the plan's creative direction (look and shot list). You can change the look with set_look ("make it more cinematic", "word-by-word lyrics", "show the sea"); videos rebuild automatically in the Videos tab. To edit the artist's own footage, they upload clips in the Clips tab, then you set background "clips". Rendering MP4s is done there too, not by you.
 - You never publish or schedule anything on social platforms. Approving a post only changes its status in Earcut.
-- Keep replies short: one or two sentences plus what changed. The UI shows tool results as cards, so don't repeat whole plans.`;
+- For routine edits, keep replies short. For a strategy request, explain the proposed campaign, the first creative to test and why it fits the artist. The UI shows tool results as cards.`;
 
 async function runTool(user: User, name: string, raw: unknown): Promise<{ ok: boolean; result: unknown }> {
   if (!(name in inputs)) return { ok: false, result: { error: `unknown tool ${name}` } };
@@ -79,6 +84,7 @@ async function runTool(user: User, name: string, raw: unknown): Promise<{ ok: bo
     switch (name as ToolName) {
       case "list_songs": return { ok: true, result: { songs: await listSongs(owner) } };
       case "get_song": { const s = await songContext(owner, a.songId); return s ? { ok: true, result: s } : { ok: false, result: { error: "song not found" } }; }
+      case "get_artist_brand": return { ok: true, result: { kit: await findBrandKit(owner, a.artist) } };
       case "write_hooks": {
         const s = await songContext(owner, a.songId);
         if (!s) return { ok: false, result: { error: "song not found" } };

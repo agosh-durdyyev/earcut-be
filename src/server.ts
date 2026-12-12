@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
-import { analyzeSong, lrcLines, timeLyrics, type Analysis } from "./analyze.js";
+import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
 import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, updatePlan, UserError } from "./store.js";
@@ -46,20 +46,24 @@ const UPLOADS = join(process.cwd(), "uploads");
 await mkdir(UPLOADS, { recursive: true });
 await migrate();
 
-type Song = Analysis & { songId: string; file: string; title?: string; artist?: string; createdAt?: string; lyricsFrom?: string };
+type Song = Analysis & { songId: string; file: string; title?: string; artist?: string; createdAt?: string; lyricsFrom?: string; revision?: string };
 const isId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 
 // Rows are only visible to their owner; anything else looks like "not found".
 async function loadSong(id: string, user: User): Promise<Song | null> {
   if (!isId(id)) return null;
-  const [r] = await db()`select * from songs where id = ${id} and owner_id = ${user.sub}`;
-  return r ? { songId: r.id, file: r.file, title: r.title ?? undefined, artist: r.artist ?? undefined, createdAt: r.created_at, ...r.analysis, lyricsFrom: r.source?.lyricsFrom ?? (r.analysis?.lyrics?.length ? "user" : undefined) } : null;
+  const [r] = await db()`select *, updated_at::text as revision from songs where id = ${id} and owner_id = ${user.sub}`;
+  return r ? { songId: r.id, file: r.file, title: r.title ?? undefined, artist: r.artist ?? undefined, createdAt: r.created_at, ...r.analysis, revision: r.revision, lyricsFrom: r.source?.lyricsFrom ?? (r.analysis?.lyrics?.length ? "user" : undefined) } : null;
 }
-async function saveSongAnalysis(song: Song) {
-  const { songId: _i, file: _f, title: _t, artist: _a, createdAt: _c, lyricsFrom: _l, ...analysis } = song;
-  await db()`update songs set analysis = ${db().json(analysis as never)}, updated_at = now() where id = ${song.songId}`;
+async function saveSongAnalysis(song: Song, owner: string) {
+  const { songId, file: _f, title: _t, artist: _a, createdAt: _c, lyricsFrom, revision, ...analysis } = song;
+  const sql = db();
+  const rows = await sql`update songs set analysis = ${sql.json(analysis as never)}, updated_at = now(),
+      source = coalesce(source, '{}'::jsonb) || ${sql.json({ lyricsFrom: lyricsFrom ?? null })}
+    where id = ${songId} and owner_id = ${owner} and updated_at = ${revision!}::timestamptz returning id`;
+  return rows.length > 0;
 }
-const pub = ({ file: _f, ...rest }: Song) => rest;
+const pub = ({ file: _f, revision: _r, lyricArchive: _a, ...rest }: Song) => rest;
 
 type Env = { Variables: { user: User } };
 const app = new Hono<Env>();
@@ -118,7 +122,10 @@ app.post("/brand-kits/analyze", async (c) => {
 
 app.post("/brand-kits", async (c) => {
   const request = brandInput.safeParse(await c.req.json().catch(() => null));
-  if (!request.success) return c.json({ error: "Enter the artist, website, three colors, and caption voice." }, 400);
+  if (!request.success) {
+    const field = request.error.issues[0];
+    return c.json({ error: `Check ${field.path.join(" ") || "the brand kit"}. ${field.message}` }, 400);
+  }
   return c.json(await saveBrandKit(c.get("user").sub, request.data));
 });
 
@@ -222,39 +229,50 @@ app.get("/songs/:id", async (c) => {
   return c.json(pub(song));
 });
 
-// PATCH /songs/:id  { hook?: {start,end}, lyrics?: string }  — user moves the hook handles or edits lyrics
-// Find lyrics for a song that has none (LRCLIB, then transcription of the best part).
+// Match timed lyrics to the saved section or listen to that section of the recording.
 app.post("/songs/:id/find-lyrics", async (c) => {
-  const song = await loadSong(c.req.param("id"), c.get("user"));
+  const user = c.get("user");
+  const song = await loadSong(c.req.param("id"), user);
   if (!song) return c.json({ error: "song not found" }, 404);
-  const prev = song.lyrics;
-  song.lyrics = [];
-  const from = await addLyrics(song, { title: song.title, artist: song.artist }, song.file);
-  if (!from) { song.lyrics = prev; return c.json({ error: "We couldn't find lyrics for this song. Paste them or upload a .txt or .lrc file." }, 404); }
-  await saveSongAnalysis(song);
-  await db()`update songs set source = coalesce(source, '{}'::jsonb) || ${db().json({ lyricsFrom: from } as never)} where id = ${song.songId}`;
-  return c.json({ ...pub(song), lyricsFrom: from });
+  const from = await addLyrics(song, { title: song.title, artist: song.artist }, song.file, true);
+  if (!from) return c.json({ error: "No timed lyrics or clear vocals found in this section. You can paste the lines or upload a lyrics file." }, 404);
+  song.lyricsFrom = from;
+  if (!await saveSongAnalysis(song, user.sub)) return c.json({ error: "The song changed while lyrics were being found. Try again for the current section." }, 409);
+  return c.json(pub(song));
 });
 
+// PATCH /songs/:id  { hook?: {start,end}, lyrics?: string }
 app.patch("/songs/:id", async (c) => {
-  const song = await loadSong(c.req.param("id"), c.get("user"));
+  const user = c.get("user");
+  const song = await loadSong(c.req.param("id"), user);
   if (!song) return c.json({ error: "song not found" }, 404);
   const body = (await c.req.json()) as { hook?: { start: number; end: number }; lyrics?: string };
   if (body.hook) {
+    if (!Number.isFinite(body.hook.start) || !Number.isFinite(body.hook.end)) return c.json({ error: "Enter a valid song section." }, 400);
     const start = Math.max(0, Math.min(body.hook.start, song.durationSec - 1));
     const end = Math.max(start + 1, Math.min(body.hook.end, song.durationSec));
     song.hook = { start, end, score: song.hook.score };
   }
-  if (body.hook || body.lyrics !== undefined) {
-    if (body.lyrics !== undefined) {
-      song.lyricsFrom = body.lyrics.trim() ? "user" : undefined;
-      await db()`update songs set source = coalesce(source, '{}'::jsonb) || ${db().json({ lyricsFrom: song.lyricsFrom ?? null } as never)} where id = ${song.songId}`;
-    }
-    if (body.lyrics !== undefined) song.lrc = lrcLines(body.lyrics).length >= 2 ? body.lyrics.slice(0, 50_000) : undefined;
-    const text = body.lyrics ?? song.lrc ?? song.lyrics.map((l) => l.text).join("\n");
+  if (body.lyrics !== undefined) {
+    if (typeof body.lyrics !== "string") return c.json({ error: "Lyrics must be text." }, 400);
+    const text = body.lyrics.slice(0, 50_000);
+    song.lyricsFrom = text.trim() ? "user" : undefined;
+    song.lrc = lrcLines(text).length ? text : undefined;
     song.lyrics = timeLyrics(text, song.hook, song.bars);
+    song.lyricArchive = undefined;
+  } else if (body.hook) {
+    if (!song.lrc && !song.lyricArchive && song.lyrics.length) song.lyricArchive = song.lyrics;
+    song.lyrics = lyricsForWindow(song, song.hook);
+    // Nothing known for the new section: look it up / listen to it now.
+    if (!song.lyrics.length && song.lyricsFrom !== "user") {
+      const from = await addLyrics(song, { title: song.title, artist: song.artist }, song.file, true).catch(() => null);
+      if (from) {
+        song.lyricsFrom = from;
+        await db()`update songs set source = coalesce(source, '{}'::jsonb) || ${db().json({ lyricsFrom: from } as never)} where id = ${song.songId}`;
+      }
+    }
   }
-  await saveSongAnalysis(song);
+  if (!await saveSongAnalysis(song, user.sub)) return c.json({ error: "The song changed while you were editing. Reload it and try again." }, 409);
   return c.json(pub(song));
 });
 
@@ -451,6 +469,34 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+// Delete a video (its versions cascade) or a whole plan (its videos cascade), plus rendered MP4s.
+app.delete("/videos/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!isId(id)) return c.json({ error: "video not found" }, 404);
+  const owner = c.get("user").sub;
+  const [r] = await db()`delete from videos where id = ${id} and owner_id = ${owner} returning file, plan_id, market, post_index`;
+  if (!r) return c.json({ error: "video not found" }, 404);
+  if (r.file) await rm(r.file, { force: true });
+  // Mark its post as removed so Rebuild doesn't bring the video back (indexes of other posts stay the same).
+  if (r.plan_id) {
+    const [p] = await db()`select data from plans where id = ${r.plan_id} and owner_id = ${owner}`;
+    const mi = (p?.data?.markets ?? []).findIndex((m: { market: string }) => m.market === r.market);
+    if (mi >= 0) await db()`update plans set data = jsonb_set(data, ${["markets", String(mi), "posts", String(r.post_index), "removed"]}::text[], 'true'::jsonb, false)
+      where id = ${r.plan_id} and owner_id = ${owner}`;
+  }
+  return c.json({ ok: true });
+});
+app.delete("/plans/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!isId(id)) return c.json({ error: "plan not found" }, 404);
+  const owner = c.get("user").sub;
+  const files = await db()`select file from videos where plan_id = ${id} and owner_id = ${owner} and file is not null`;
+  const [r] = await db()`delete from plans where id = ${id} and owner_id = ${owner} returning id`;
+  if (!r) return c.json({ error: "plan not found" }, 404);
+  await Promise.all(files.map((f) => rm(f.file, { force: true })));
+  return c.json({ ok: true });
+});
+
 // The artist's own clips. Upload one per request (multipart field "video").
 app.get("/clips", async (c) => c.json({ clips: await listClips(c.get("user").sub) }));
 app.post("/clips", async (c) => {

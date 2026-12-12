@@ -7,6 +7,7 @@ import { findBrandKit, type BrandPalette } from "./brand.js";
 import type { Direction, Look } from "./look.js";
 import { footageFor, localizeFootage, type Clip } from "./footage.js";
 import { clipPools } from "./clips.js";
+import { lineVisuals } from "./linevisuals.js";
 
 // VideoSpec: every video is JSON. Templates are pure functions song + post + style -> spec.
 // Remotion (in earcut-dashboard/src/video) draws any spec; the server renders the same component.
@@ -44,7 +45,7 @@ export type VideoSpec = {
   credits?: { author: string; page: string }[];
   label: "ai_assisted";
   market?: string;
-  source?: { hook: string; caption: string; template: string; look?: string }; // the post (and look) this was built from; a change triggers a new version
+  source?: { hook: string; caption: string; template: string; look?: string; visuals?: string }; // the post (and look) this was built from; a change triggers a new version
 };
 export type SpecLook = Omit<Look, "vibe" | "pace"> & { vibe: string; aiLabel?: boolean };
 export type FootageCut = { src: string; from: number; to: number; offset: number };
@@ -58,7 +59,7 @@ function seeded(seed: string) {
   return () => ((h = (h * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean; video?: { src: string; duration: number }; highlights?: { start: number; end: number }[]; lrc?: string };
+type SongRow = { songId: string; title: string; artist: string; durationSec: number; bars: number[]; beats: number[]; hook: { start: number; end: number }; lyrics: Line[]; peaks: number[]; lyricsTiming?: "bars" | "words"; hasVocals?: boolean; video?: { src: string; duration: number }; lineVisuals?: Record<string, string>; highlights?: { start: number; end: number }[]; lrc?: string };
 type PostIn = { template: string; hook: string; caption: string; market?: string };
 
 export function matchesPost(spec: VideoSpec, post: PostIn) {
@@ -91,11 +92,10 @@ function musicVideoCuts(video: { src: string; duration: number }, songStart: num
   return cuts;
 }
 
-function cutFootage(pools: Clip[][], points: number[], rnd: () => number) {
-  const order = pools.map((_, i) => i).sort(() => rnd() - 0.5);
+function cutFootage(pools: Clip[][], points: number[], rnd: () => number, opening: Clip[] = []) {
   const cuts: (FootageCut & { clip: Clip })[] = [];
   for (let i = 0; i < points.length - 1; i++) {
-    const pool = pools[order[i % order.length]];
+    const pool = i === 0 && opening.length ? opening : pools[(i - (opening.length ? 1 : 0)) % pools.length] ?? opening;
     let clip = pool[Math.floor(rnd() * pool.length)];
     if (cuts.at(-1)?.clip.id === clip.id) clip = pool[(pool.indexOf(clip) + 1) % pool.length];
     const span = points[i + 1] - points[i];
@@ -105,7 +105,7 @@ function cutFootage(pools: Clip[][], points: number[], rnd: () => number) {
   return cuts;
 }
 
-export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?: Direction, pools: Clip[][] = []): VideoSpec {
+export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?: Direction, pools: Clip[][] = [], opening: Clip[] = [], linePools: Record<string, Clip[]> = {}): VideoSpec {
   const rnd = seeded(seed);
   const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
   const start = song.hook.start, end = Math.min(song.hook.end, song.durationSec);
@@ -153,8 +153,17 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
     style.look = { vibe: direction.vibe, font: direction.font, lyricStyle, grade: direction.grade, transition: direction.transition, textCase: direction.textCase, caption: direction.caption ?? "box", vignette: direction.vignette, aiLabel: direction.aiLabel };
     style.filter = "none";
     style.pulse = direction.pace === "frantic" ? 0.06 : direction.pace === "calm" ? 0.02 : 0.035;
-    if (pools.length) {
-      const cuts = cutFootage(pools, cutPoints(len, song.bars.map(rel).filter((t) => t > 0 && t < len), beats, direction.pace), rnd);
+    if (pools.length || opening.length) {
+      const cuts = cutFootage(pools.length ? pools : [opening], cutPoints(len, song.bars.map(rel).filter((t) => t > 0 && t < len), beats, direction.pace), rnd, opening);
+      // Follow the lyrics: while a line is sung, its cuts show that line's shot (still cut on the beat).
+      for (const cut of cuts) {
+        const line = lines.find((l) => cut.from >= l.t - 0.05 && cut.from < l.end);
+        const pool = line && linePools[line.text.trim()];
+        if (!pool?.length) continue;
+        const clip = pool[Math.floor(rnd() * pool.length)];
+        const span = cut.to - cut.from;
+        Object.assign(cut, { clip, src: clip.src, offset: Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100 });
+      }
       footage = cuts.map(({ clip: _clip, ...cut }) => cut);
       const seen = new Set<string>();
       credits = cuts.flatMap(({ clip }) => (!clip.page || seen.has(clip.page) ? [] : (seen.add(clip.page), [{ author: clip.author, page: clip.page }])));
@@ -172,7 +181,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
     style, beats,
     scenes: [{ id: "s1", role: "hook", start: 0, end: hookEnd, layers: hookLayers }, { id: "s2", role: "body", start: hookEnd, end: endStart, layers: bodyLayers }, endcard],
     label: "ai_assisted",
-    source: { hook: post.hook, caption: post.caption, template: post.template, look: direction?.id },
+    source: { visuals: "lines1", hook: post.hook, caption: post.caption, template: post.template, look: direction?.id },
   };
 }
 
@@ -208,6 +217,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   const m = plan.markets.find((x) => x.market === market);
   const post = m?.posts[index];
   if (!post) throw new UserError("post not found");
+  if ((post as { removed?: boolean }).removed) throw new UserError("this video was deleted");
   const loaded = await songRow(owner, plan.songId);
   if (!loaded) throw new UserError("song not found");
   // Video 1 of each language uses the chosen hook; the others use the song's other highlights, so a plan
@@ -220,12 +230,31 @@ export async function videoForPost(owner: string, planId: string, market: string
   };
   const palette = (await findBrandKit(owner, plan.song.artist))?.palette;
   const direction = plan.direction;
-  let pools: Clip[][] | undefined;
   const build = async () => {
-    // "gradient" plans (made before footage was always available) get footage too.
-    if (direction && direction.background !== "clips") pools ??= await footageFor(direction.shots).catch(() => []);
-    if (direction?.background === "clips") pools ??= await clipPools(owner);
-    const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools);
+    let pools: Clip[][] = [];
+    let opening: Clip[] | undefined;
+    if (direction && !song.video) {
+      if (direction.background === "clips") pools = await clipPools(owner);
+      // No clips uploaded yet: use stock footage instead of falling back to colour.
+      if (!pools.length) {
+        const query = post.visualQuery?.trim().slice(0, 60);
+        const [shots, lead] = await Promise.all([
+          footageFor(direction.shots).catch(() => []),
+          query && !plan.brief?.footageNotes ? footageFor([{ concept: post.hook, query }]).catch(() => []) : [],
+        ]);
+        pools = shots;
+        opening = lead[0];
+      }
+    }
+    // A shot per lyric line in this video's section.
+    let linePools: Record<string, Clip[]> = {};
+    if (direction && !song.video && direction.background !== "clips" && song.lyrics.length) {
+      const queries = await lineVisuals(song, song.lyrics.map((l) => l.text));
+      const wanted = [...new Set(song.lyrics.map((l) => l.text.trim()))].filter((t) => queries[t]);
+      const found = await Promise.all(wanted.map((t) => footageFor([{ concept: t, query: queries[t] } as never]).catch(() => [])));
+      linePools = Object.fromEntries(wanted.flatMap((t, i) => (found[i][0]?.length ? [[t, found[i][0]]] : [])));
+    }
+    const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
     return palette ? applyBrandPalette(spec, palette) : spec;
   };
@@ -248,7 +277,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
   const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
   const hasFootage = !!v.spec.footage?.length || !direction;
-  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage;
+  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === "lines1";
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
   const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : await build();

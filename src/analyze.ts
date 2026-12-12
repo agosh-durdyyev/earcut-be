@@ -17,6 +17,7 @@ export type Analysis = {
   hook: { start: number; end: number; score: number };
   highlights?: { start: number; end: number; score: number }[]; // other strong moments, so each video can use a different one
   lyrics: LyricLine[];
+  lyricArchive?: LyricLine[]; // timed lines from previously selected sections
   peaks: number[]; // 0..1, for drawing the waveform
 };
 
@@ -193,11 +194,11 @@ export function lrcLines(text: string): { t: number; text: string }[] {
 // Spread lyric lines across the hook window, each starting on a bar line.
 export function timeLyrics(text: string | undefined, hook: { start: number; end: number }, bars: number[]): LyricLine[] {
   const synced = lrcLines(text ?? "");
-  if (synced.length >= 2) {
+  if (synced.length) {
     // Real timings from an .lrc file: keep the lines sung during the hook.
     return synced.flatMap((l, i) => {
       const end = Math.min(synced[i + 1]?.t ?? l.t + 4, l.t + 8);
-      return end > hook.start && l.t < hook.end && l.text ? [{ t: +l.t.toFixed(3), end: +end.toFixed(3), text: l.text }] : [];
+      return end > l.t && end > hook.start && l.t < hook.end && l.text ? [{ t: +l.t.toFixed(3), end: +end.toFixed(3), text: l.text }] : [];
     });
   }
   const lines = (text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -212,6 +213,12 @@ export function timeLyrics(text: string | undefined, hook: { start: number; end:
     end: +(i + 1 < lines.length ? starts[i + 1] : hook.end).toFixed(3),
     text: textLine,
   }));
+}
+
+export function lyricsForWindow(analysis: Pick<Analysis, "lrc" | "lyrics" | "lyricArchive">, window: { start: number; end: number }) {
+  const timed = analysis.lrc ? timeLyrics(analysis.lrc, window, []) : [];
+  if (timed.length) return timed;
+  return (analysis.lyricArchive ?? analysis.lyrics).filter((line) => line.end > window.start && line.t < window.end);
 }
 
 function waveformPeaks(pcm: Float32Array, points = 240): number[] {
@@ -250,7 +257,7 @@ export async function analyzeSong(file: string, opts: { lyrics?: string; hookLen
     hook,
     highlights,
     lyrics: timeLyrics(opts.lyrics, hook, bars),
-    ...(lrcLines(opts.lyrics ?? "").length >= 2 ? { lrc: opts.lyrics!.slice(0, 50_000) } : {}),
+    ...(lrcLines(opts.lyrics ?? "").length ? { lrc: opts.lyrics!.slice(0, 50_000) } : {}),
     peaks: waveformPeaks(pcm),
   };
 }

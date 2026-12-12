@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { lrcLines, timeLyrics, type Analysis } from "./analyze.js";
+import { timeLyrics, type Analysis, type LyricLine } from "./analyze.js";
 
 // Lyrics when the artist didn't paste any. 1) LRCLIB, an open database of timed lyrics (matched on title, artist
 // and length). 2) ElevenLabs Scribe: transcribe the vocals of the best part of the uploaded audio itself.
@@ -12,26 +12,23 @@ import { lrcLines, timeLyrics, type Analysis } from "./analyze.js";
 
 const run = promisify(execFile);
 const UA = "Earcut/1.0 (https://earcut.com)";
-export type Found = { text: string; from: "lrclib" | "transcribed"; synced: boolean };
-type LrcRow = { trackName: string; artistName: string; duration: number; instrumental: boolean; plainLyrics: string | null; syncedLyrics: string | null };
+type Found = { text: string; from: "lrclib" } | { lines: LyricLine[]; from: "transcribed" };
+type LrcRow = { trackName: string; artistName: string; duration: number; instrumental: boolean; syncedLyrics: string | null };
 
-async function lrclib(title: string, artist: string, duration: number): Promise<Found | null> {
-  const pick = (r: LrcRow | null): Found | null => {
-    if (!r || r.instrumental) return null;
-    if (r.syncedLyrics && lrcLines(r.syncedLyrics).length >= 4) return { text: r.syncedLyrics, from: "lrclib", synced: true };
-    if (r.plainLyrics?.trim()) return { text: r.plainLyrics, from: "lrclib", synced: false };
-    return null;
-  };
+async function lrclib(title: string, artist: string, duration: number, window: { start: number; end: number }): Promise<Found | null> {
+  const fits = (row: LrcRow | null): row is LrcRow & { syncedLyrics: string } => !!row?.syncedLyrics && !row.instrumental
+    && /\[\d{1,2}:\d{2}/.test(row.syncedLyrics) && timeLyrics(row.syncedLyrics, window, []).length > 0;
   const q = (path: string, params: Record<string, string>) =>
     fetch(`https://lrclib.net/api/${path}?${new URLSearchParams(params)}`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(8000) })
       .then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  const exact = pick((await q("get", { track_name: title, artist_name: artist, duration: String(Math.round(duration)) })) as LrcRow | null);
-  if (exact) return exact;
-  // Same song, slightly different edit or title spelling: nearest length within 4 s.
+  const exact = (await q("get", { track_name: title, artist_name: artist, duration: String(Math.round(duration)) })) as LrcRow | null;
+  if (fits(exact)) return { text: exact.syncedLyrics, from: "lrclib" };
+  // Match the credit and title as well as duration before using a search result.
   const rows = ((await q("search", { track_name: title, artist_name: artist })) as LrcRow[] | null) ?? [];
-  const near = rows.filter((r) => Math.abs(r.duration - duration) <= 4).sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration));
-  for (const r of near) { const f = pick(r); if (f) return f; }
-  return null;
+  const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const near = rows.filter((r) => Math.abs(r.duration - duration) <= 4 && normalize(r.trackName) === normalize(title) && normalize(r.artistName) === normalize(artist))
+    .sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration)).find(fits);
+  return near ? { text: near.syncedLyrics, from: "lrclib" } : null;
 }
 
 type Word = { text: string; start: number; end: number; type: string };
@@ -48,17 +45,18 @@ async function transcribe(file: string, from: number, to: number): Promise<Found
     fd.append("tag_audio_events", "false");
     const res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", { method: "POST", headers: { "xi-api-key": key }, body: fd, signal: AbortSignal.timeout(90_000) });
     if (!res.ok) return null;
-    const words = (((await res.json()) as { words?: Word[] }).words ?? []).filter((w) => w.type === "word" && w.text.trim());
-    if (words.length < 4) return null;
-    // Break into lines on pauses or every 7 words; write as LRC so real timings are kept.
-    const lines: { t: number; words: string[] }[] = [];
-    words.forEach((w, i) => {
+    const words = (((await res.json()) as { words?: Word[] }).words ?? []).filter((w) => w.type === "word" && w.text.trim()
+      && Number.isFinite(w.start) && Number.isFinite(w.end) && w.end > w.start && w.end > 0 && w.start < to - from);
+    if (!words.length) return null;
+    // Keep actual ends so a verse isn't carried over a silent break or into a later selection.
+    const lines: { t: number; end: number; words: string[] }[] = [];
+    for (const w of words) {
       const last = lines.at(-1);
-      if (!last || w.start - words[i - 1].end > 0.6 || last.words.length >= 7) lines.push({ t: from + w.start, words: [w.text.trim()] });
-      else last.words.push(w.text.trim());
-    });
-    const stamp = (t: number) => `[${String(Math.floor(t / 60)).padStart(2, "0")}:${(t % 60).toFixed(2).padStart(5, "0")}]`;
-    return { text: lines.map((l) => `${stamp(l.t)}${l.words.join(" ")}`).join("\n"), from: "transcribed", synced: true };
+      const end = Math.min(to, from + w.end);
+      if (!last || from + w.start - last.end > 0.6 || last.words.length >= 7) lines.push({ t: Math.max(from, from + w.start), end, words: [w.text.trim()] });
+      else { last.end = end; last.words.push(w.text.trim()); }
+    }
+    return { lines: lines.map(({ t, end, words: line }) => ({ t, end, text: line.join(" ") })), from: "transcribed" };
   } catch {
     return null;
   } finally {
@@ -68,18 +66,25 @@ async function transcribe(file: string, from: number, to: number): Promise<Found
 
 export async function findLyrics(song: { title?: string | null; artist?: string | null; durationSec: number; hook: { start: number; end: number } }, file: string): Promise<Found | null> {
   if (song.title && song.artist) {
-    const hit = await lrclib(song.title, song.artist, song.durationSec);
+    const hit = await lrclib(song.title, song.artist, song.durationSec, song.hook).catch(() => null);
     if (hit) return hit;
   }
-  return transcribe(file, Math.max(0, song.hook.start - 2), Math.min(song.durationSec, song.hook.end + 2));
+  return transcribe(file, song.hook.start, song.hook.end);
 }
 
 // Fill in an analysis that has no lyrics yet. Returns where they came from, or null.
-export async function addLyrics(analysis: Analysis, meta: { title?: string | null; artist?: string | null }, file: string): Promise<Found["from"] | null> {
-  if (analysis.lyrics.length) return null;
+export async function addLyrics(analysis: Analysis, meta: { title?: string | null; artist?: string | null }, file: string, replace = false): Promise<Found["from"] | null> {
+  if (analysis.lyrics.length && !replace) return null;
   const found = await findLyrics({ ...meta, durationSec: analysis.durationSec, hook: analysis.hook }, file).catch(() => null);
   if (!found) return null;
-  analysis.lyrics = timeLyrics(found.text, analysis.hook, analysis.bars);
-  if (found.synced) analysis.lrc = found.text.slice(0, 50_000);
+  if (found.from === "lrclib") {
+    analysis.lrc = found.text.slice(0, 50_000);
+    analysis.lyrics = timeLyrics(analysis.lrc, analysis.hook, analysis.bars);
+  } else {
+    const { start, end } = analysis.hook;
+    const keep = (analysis.lyricArchive ?? analysis.lyrics).filter((line) => line.end <= start || line.t >= end);
+    analysis.lyricArchive = [...keep, ...found.lines].sort((a, b) => a.t - b.t);
+    analysis.lyrics = found.lines;
+  }
   return analysis.lyrics.length ? found.from : null;
 }

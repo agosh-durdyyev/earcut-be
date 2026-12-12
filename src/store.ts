@@ -1,7 +1,7 @@
 import { db } from "./db.js";
 import { MARKETS, planRelease, type MarketCode, type MarketPlan, type TemplateId } from "./plan.js";
 import { randomUUID } from "node:crypto";
-import { findBrandKit } from "./brand.js";
+import { artistCampaignContext, findBrandKit } from "./brand.js";
 import { BriefSchema, directLook, restyle, type Brief, type Direction } from "./look.js";
 
 // Data access shared by the REST routes and the agent's tools. Every query is scoped to the owner.
@@ -64,9 +64,11 @@ export async function createPlan(owner: string, req: { songId?: string; artist?:
   const markets = req.markets.filter((m): m is MarketCode => m in MARKETS);
   if (!markets.length || markets.length > 10) throw new UserError(`markets: 1-10 of ${Object.keys(MARKETS).join(", ")}`);
   const kit = await findBrandKit(owner, artist);
+  const artistContext = artistCampaignContext(kit, title);
+  const genre = req.genre || kit?.details.genre;
   const [result, direction] = await Promise.all([
-    planRelease({ artist, title, genre: req.genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, brandTone: kit?.tone, brandFacts: kit?.facts }),
-    directLook({ title, artist, genre: req.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone, facts: kit?.facts }, brief),
+    planRelease({ artist, title, genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, releaseDate: req.releaseDate, artistContext }),
+    directLook({ title, artist, genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, artistContext }, brief),
   ]);
   if (!result.markets.length) throw new Error("planning failed: " + JSON.stringify(result.errors));
   const planId = randomUUID();
@@ -119,7 +121,7 @@ export async function restylePlan(owner: string, planId: string, input: { brief?
   if (input.fresh || !plan.direction || brief.footageNotes !== plan.brief?.footageNotes) {
     const song = plan.songId ? await songContext(owner, plan.songId) : null;
     const kit = await findBrandKit(owner, plan.song.artist);
-    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, tone: kit?.tone, facts: kit?.facts }, brief);
+    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, genre: kit?.details.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, artistContext: artistCampaignContext(kit, plan.song.title) }, brief);
   } else direction = restyle(plan.direction, brief);
   const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, brief, direction };
   await db()`update plans set data = ${db().json(data as never)} where id = ${planId} and owner_id = ${owner}`;

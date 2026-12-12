@@ -68,15 +68,11 @@ async function searchPixabay(q: string): Promise<Clip[]> {
 
 // One provider's results for a query, cached 7 days (Pixabay asks for at least 24 h).
 async function searchOne(provider: "pixabay" | "pexels" | "commons", q: string): Promise<Clip[]> {
-  const key = `${provider}:${q}`;
+  const key = `${provider}:v2:${q}`;
   const [cached] = await db()`select results from footage_cache where query = ${key} and fetched_at > now() - interval '7 days'`;
   if (cached) return cached.results as Clip[];
   const run = provider === "pixabay" ? searchPixabay : provider === "commons" ? searchCommons : searchPexels;
-  // Tag-based search often needs every word to match: fall back to the first two words, then the first.
-  const words = q.split(" ");
-  let clips = await run(q);
-  if (clips.length < 2 && words.length > 2) clips = [...clips, ...(await run(words.slice(0, 2).join(" ")))];
-  if (clips.length < 2 && words.length > 1) clips = [...clips, ...(await run(words[0]))];
+  const clips = await run(q);
   await db()`insert into footage_cache (query, results) values (${key}, ${db().json(clips as never)})
     on conflict (query) do update set results = excluded.results, fetched_at = now()`;
   return clips;
@@ -109,13 +105,12 @@ async function search(query: string): Promise<Clip[]> {
   return mixed;
 }
 
-// Up to 3 clips per shot, in shot order; shots that find nothing are skipped.
+// Keep the top matches per shot in their original rank and skip queries with no results.
 export async function footageFor(shots: Shot[]): Promise<Clip[][]> {
   if (!footageConfigured() || !shots.length) return [];
   const results = await Promise.allSettled(shots.map((s) => search(s.query)));
   if (results.some((r) => r.status === "rejected")) console.warn("some footage searches failed");
-  // up to 4 per shot, picked at random from the top results so videos of the same plan differ
-  return results.flatMap((r) => (r.status === "fulfilled" && r.value.length ? [r.value.slice(0, 8).sort(() => Math.random() - 0.5).slice(0, 4)] : []));
+  return results.flatMap((r) => (r.status === "fulfilled" && r.value.length ? [r.value.slice(0, 3)] : []));
 }
 
 const clipName = (src: string) => createHash("sha256").update(src).digest("hex").slice(0, 32) + ".mp4";
