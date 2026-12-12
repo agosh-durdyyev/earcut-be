@@ -23,6 +23,7 @@
   "homepage": "https://github.com/agosh-durdyyev/earcut-be#readme",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
+    "@higgsfield/client": "^0.2.6",
     "@hono/node-server": "^2.1.11",
     "@remotion/renderer": "^4.0.549",
     "archiver": "^8.0.0",
