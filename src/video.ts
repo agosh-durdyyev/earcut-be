@@ -114,7 +114,7 @@ export async function videoForPost(owner: string, planId: string, market: string
     spec.version = version;
     await db().begin(async (tx) => {
       await tx`insert into video_versions (video_id, version, spec) values (${existing.id}, ${version}, ${tx.json(spec as never)})`;
-      await tx`update videos set current_version = ${version}, template = ${post.template}, status = 'draft', url = null where id = ${existing.id}`;
+      await tx`update videos set current_version = ${version}, template = ${post.template}, status = case when status in ('queued','rendering') then status else 'draft' end where id = ${existing.id}`;
     });
     return getVideo(owner, existing.id);
   }
@@ -131,7 +131,12 @@ export async function getVideo(owner: string, id: string) {
   if (!isId(id)) return null;
   const [v] = await db()`select v.*, vv.spec from videos v join video_versions vv on vv.video_id = v.id and vv.version = v.current_version where v.id = ${id} and v.owner_id = ${owner}`;
   if (!v) return null;
-  return { videoId: v.id, planId: v.plan_id, market: v.market, index: v.post_index, template: v.template, status: v.status, url: v.url, version: v.current_version, spec: v.spec as VideoSpec, audioUrl: signedAudioUrl(v.song_id) };
+  return {
+    videoId: v.id, planId: v.plan_id, market: v.market, index: v.post_index, template: v.template,
+    status: v.status as string, error: v.error as string | null, version: v.current_version as number,
+    renderedVersion: v.rendered_version as number | null, file: v.file as string | null,
+    spec: v.spec as VideoSpec, audioUrl: signedAudioUrl(v.song_id),
+  };
 }
 
 export async function listVideos(owner: string, planId?: string) {
@@ -146,9 +151,9 @@ const SECRET = process.env.SESSION_SECRET ?? "";
 const PUBLIC_URL = process.env.PUBLIC_API_URL ?? "https://api.earcut.com";
 const sign = (songId: string, exp: number) => createHmac("sha256", SECRET).update(`audio:${songId}:${exp}`).digest("base64url");
 
-export function signedAudioUrl(songId: string, ttlSec = 6 * 3600) {
+export function signedAudioUrl(songId: string, ttlSec = 6 * 3600, base = PUBLIC_URL) {
   const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  return `${PUBLIC_URL}/media/audio/${songId}?exp=${exp}&sig=${sign(songId, exp)}`;
+  return `${base}/media/audio/${songId}?exp=${exp}&sig=${sign(songId, exp)}`;
 }
 export function verifyAudio(songId: string, exp: string | undefined, sig: string | undefined) {
   if (!SECRET || !isId(songId) || !exp || !sig || Number(exp) < Date.now() / 1000) return false;

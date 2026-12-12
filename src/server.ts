@@ -9,6 +9,8 @@ import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, updatePlan, UserError } from "./store.js";
 import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, verifyAudio, videoForPost } from "./video.js";
+import { enqueueRender, fileSize, renderProgress, resumeRenders, signedLink, verifyLink } from "./render.js";
+import { ZipArchive } from "archiver";
 import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
@@ -192,10 +194,66 @@ app.post("/videos", async (c) => {
   try { return c.json(await videoForPost(c.get("user").sub, b.planId, b.market, Number(b.index))); }
   catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
 });
-app.get("/videos", async (c) => c.json({ videos: await listVideos(c.get("user").sub, c.req.query("planId")) }));
+// Never expose server paths; add progress and a signed download link when the MP4 is current.
+function present<T extends { videoId: string; file: string | null; status: string; version: number; renderedVersion: number | null }>(v: T) {
+  const { file, ...rest } = v;
+  const fresh = !!file && v.status === "ready" && v.renderedVersion === v.version;
+  return { ...rest, progress: renderProgress(v.videoId) ?? null, downloadUrl: fresh ? signedLink("video", v.videoId) : null, stale: !!file && v.renderedVersion !== v.version };
+}
+app.get("/videos", async (c) => c.json({ videos: (await listVideos(c.get("user").sub, c.req.query("planId"))).map((v) => present(v!)) }));
 app.get("/videos/:id", async (c) => {
   const v = await getVideo(c.get("user").sub, c.req.param("id"));
-  return v ? c.json(v) : c.json({ error: "video not found" }, 404);
+  return v ? c.json(present(v)) : c.json({ error: "video not found" }, 404);
+});
+// Render to MP4 (queued; poll GET /videos/:id for status and progress)
+app.post("/videos/:id/render", async (c) => {
+  const v = await enqueueRender(c.get("user").sub, c.req.param("id"));
+  return v ? c.json(present(v), 202) : c.json({ error: "video not found" }, 404);
+});
+// Render every video of a plan that has no current MP4
+app.post("/plans/:id/render", async (c) => {
+  const owner = c.get("user").sub;
+  const vids = await listVideos(owner, c.req.param("id"));
+  let queued = 0;
+  for (const v of vids) if (v && !(v.status === "ready" && v.renderedVersion === v.version)) { await enqueueRender(owner, v.videoId); queued++; }
+  return c.json({ queued, total: vids.length }, 202);
+});
+// Signed link for the whole plan as a zip of finished MP4s
+app.get("/plans/:id/pack-link", async (c) => {
+  const plan = await getPlan(c.get("user").sub, c.req.param("id"));
+  return plan ? c.json({ url: signedLink("pack", plan.planId, 3600) }) : c.json({ error: "plan not found" }, 404);
+});
+
+app.get("/media/video/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!verifyLink("video", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
+  const [v] = await db()`select file, market, post_index, template from videos where id = ${id}`;
+  const size = v?.file ? await fileSize(v.file) : 0;
+  if (!size) return c.json({ error: "not rendered" }, 404);
+  const name = `earcut-${v.market}-${v.post_index + 1}-${v.template}.mp4`;
+  return new Response(Readable.toWeb(createReadStream(v.file)) as ReadableStream, { headers: { "content-type": "video/mp4", "content-length": String(size), "content-disposition": `${c.req.query("inline") ? "inline" : "attachment"}; filename="${name}"`, "cache-control": "private, max-age=3600" } });
+});
+app.get("/media/pack/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!verifyLink("pack", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
+  const [plan] = await db()`select p.artist, p.title, p.data from plans p where p.id = ${id}`;
+  if (!plan) return c.json({ error: "not found" }, 404);
+  const vids = await db()`select file, market, post_index, template from videos where plan_id = ${id} and status = 'ready' and file is not null and rendered_version = current_version order by market, post_index`;
+  const zip = new ZipArchive({ store: true }); // MP4s don't compress further
+  const lines = ["market,post,day,time,template,hook,caption,file"];
+  const data = plan.data as { markets: { market: string; posts: { day: number; time: string; template: string; hook: string; caption: string }[] }[] };
+  const csv = (x: unknown) => `"${String(x ?? "").replace(/"/g, '""')}"`;
+  for (const v of vids) {
+    const name = `${v.market}/${v.post_index + 1}-${v.template}.mp4`;
+    zip.file(v.file, { name });
+    const p = data.markets.find((m) => m.market === v.market)?.posts[v.post_index];
+    lines.push([v.market, v.post_index + 1, p?.day, p?.time, v.template, p?.hook, p?.caption, name].map(csv).join(","));
+  }
+  zip.append(lines.join("\n") + "\n", { name: "schedule.csv" });
+  zip.append("Made with Earcut. Every video is AI-assisted and labelled. Captions and times are suggestions: review before posting.\n", { name: "README.txt" });
+  void zip.finalize();
+  const slug = `${plan.artist ?? "earcut"}-${plan.title ?? "release"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return new Response(Readable.toWeb(zip) as ReadableStream, { headers: { "content-type": "application/zip", "content-disposition": `attachment; filename="${slug || "earcut"}-pack.zip"` } });
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
@@ -219,4 +277,4 @@ app.post("/pack", (c) => c.json({ error: "not implemented yet" }, 501));
 app.post("/render", (c) => c.json({ error: "not implemented yet" }, 501));
 
 const port = Number(process.env.PORT ?? 8787);
-serve({ fetch: app.fetch, port }, () => console.log(`earcut-be on http://localhost:${port}`));
+serve({ fetch: app.fetch, port }, () => { console.log(`earcut-be on http://localhost:${port}`); void resumeRenders(); });
