@@ -88,7 +88,7 @@ export async function fetchAudio(url: string, dest: string): Promise<SongMeta> {
     let stdout: string;
     try {
       ({ stdout } = await run(YTDLP, [
-        "--no-playlist", "--no-warnings", "--no-progress", "--no-colors",
+        "--no-playlist", "--no-warnings", "--no-progress", "--no-colors", "--js-runtimes", "node",
         "-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "2",
         "--max-filesize", "80M", "--match-filters", "duration<=900 & !is_live",
         "--dump-json", "--no-simulate",

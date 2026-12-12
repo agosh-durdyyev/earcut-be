@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24-slim
 # ffmpeg for audio analysis; Chrome Headless Shell libraries + fonts for Remotion rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \

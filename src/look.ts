@@ -155,7 +155,9 @@ export async function directLook(song: SongFacts, brief: Brief): Promise<Directi
 
 // Re-style without asking Claude again: keep the shot list, apply the user's new fixed choices.
 export function restyle(prev: Direction, brief: Brief): Direction {
-  const look = resolveLook(brief, prev);
+  // A new vibe brings its whole preset; Auto fields only inherit from the previous look when the vibe stays.
+  const base = brief.vibe !== "auto" && brief.vibe !== prev.vibe ? { vibe: brief.vibe, ...VIBE_PRESETS[brief.vibe] } : prev;
+  const look = resolveLook(brief, base);
   const body = { ...look, background: brief.background, shots: prev.shots };
   const id = createHash("sha256").update(JSON.stringify(body)).digest("hex").slice(0, 12);
   return { id, ...body, rationale: prev.rationale };
