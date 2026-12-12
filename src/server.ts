@@ -37,7 +37,7 @@ function readFileTags(file: string, name: string): Promise<{ title?: string; art
 }
 import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -479,6 +479,19 @@ app.get("/media/audio/:songId", async (c) => {
   if (!verifyLink("audio", id, c.req.query("exp"), c.req.query("sig"))) return c.json({ error: "link expired or invalid" }, 403);
   const [r] = await db()`select file from songs where id = ${id}`;
   if (!r) return c.json({ error: "not found" }, 404);
+  const from = Number(c.req.query("from")), to = Number(c.req.query("to"));
+  if (Number.isFinite(from) && Number.isFinite(to) && to > from && to - from <= 120) {
+    const cut = join(UPLOADS, "previews", `${id}-${from.toFixed(2)}-${to.toFixed(2)}.mp3`);
+    if (!(await stat(cut).catch(() => null))) {
+      await mkdir(join(UPLOADS, "previews"), { recursive: true });
+      const tmp = `${cut}.${randomUUID()}.mp3`;
+      await new Promise<void>((ok, fail) => execFile("ffmpeg", ["-v", "error", "-y", "-ss", String(from), "-t", String(to - from), "-i", r.file, "-ac", "2", "-b:a", "128k", tmp], { timeout: 60_000 }, (e) => (e ? fail(e) : ok())));
+      await rename(tmp, cut);
+    }
+    const res = await serveAudio(cut, c.req.header("range"));
+    res.headers.set("cache-control", "private, max-age=86400");
+    return res;
+  }
   return serveAudio(r.file, c.req.header("range"));
 });
 app.get("/media/voiceover/:hash", async (c) => {

@@ -280,6 +280,8 @@ export async function listVideos(owner: string, planId?: string) {
 export function videoAudioLinks(spec: VideoSpec, ttlSec = 6 * 3600, base?: string) {
   return {
     audioUrl: signedLink("audio", spec.song.songId, ttlSec, base),
+    // Small file with only this video's section, for instant previews (the full song is for renders).
+    previewAudioUrl: `${signedLink("audio", spec.song.songId, ttlSec, base)}&from=${spec.song.start}&to=${spec.song.end}`,
     voiceoverUrl: spec.voiceover && signedLink("voiceover", spec.voiceover.hash, ttlSec, base),
   };
 }
