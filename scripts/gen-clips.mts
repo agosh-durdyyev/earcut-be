@@ -3,6 +3,7 @@
 // Run: npx tsx --env-file-if-exists=.env.local scripts/gen-clips.mts [outDir]
 // Needs HF_CREDENTIALS=key-id:key-secret in .env.local (git-ignored). The value is never printed.
 import { config, higgsfield } from "@higgsfield/client/v2";
+import { shotPrompt, type Shot } from "../src/genclip.ts";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -19,15 +20,15 @@ if (!process.env.HF_CREDENTIALS?.includes(":")) {
 config({ credentials: process.env.HF_CREDENTIALS });
 
 const out = process.argv[2] ?? join(homedir(), "Desktop", "earcut-test-clips");
-// No identifiable people: AI likeness is only allowed for Global Records artists.
-const shots: [string, string][] = [
-  ["night-drive", "Vertical shot from inside a car at night, city lights streaking past the windshield, rain drops, neon reflections, cinematic, shallow depth of field, no people"],
-  ["ocean-dawn", "Vertical slow-motion waves rolling onto a dark sand beach at dawn, soft pink and gold light, mist, dreamy film look, no people"],
-  ["stage-lights", "Vertical view of an empty concert stage, haze and moving beam lights sweeping toward the camera, strobes, high energy, no faces"],
-  ["neon-window", "Vertical close-up of rain running down a window with blurred pink and blue neon signs behind it, moody, slow"],
-  ["vhs-street", "Vertical handheld shot of an empty city street at dusk, 90s camcorder look, warm streetlights flickering on, nostalgic"],
-  ["smoke-bw", "Vertical black and white shot of thick smoke swirling in a single hard spotlight on a dark stage, dramatic, poster-like"],
-];
+// No identifiable people: AI likeness is only allowed for Global Records artists. Prompts are built shot by shot (see src/genclip.ts).
+const shots: [string, string][] = ([
+  ["night-drive", { subject: "Rain-streaked windshield of a car driving through a city at night", action: "neon signs and streetlights streaking past", camera: "locked-off from the passenger seat, gentle sway", lens: "24mm lens, background bokeh", light: "neon pink and cyan reflections", mood: "restless, late night" }, "teal_orange"],
+  ["ocean-dawn", { subject: "Ocean waves rolling onto a dark sand beach", action: "foam spreading slowly toward the camera", camera: "low angle, slow dolly forward", light: "first light of dawn, pink and gold sky", mood: "calm, hopeful" }, "dream"],
+  ["stage-lights", { subject: "An empty concert stage filled with haze", action: "beam lights sweeping toward the camera and strobing on the beat", camera: "slow crane up from the barrier", lens: "wide 18mm lens", light: "white and violet beams, backlit haze", mood: "euphoric, about to drop" }, "vivid"],
+  ["neon-window", { subject: "Rain running down a window, blurred neon signs behind it", action: "drops merging and sliding down", camera: "static macro close-up, slow focus pull", lens: "100mm macro", light: "pink and blue neon glow", mood: "melancholic" }, "film"],
+  ["vhs-street", { subject: "An empty city street at dusk", action: "streetlights flickering on one by one", camera: "handheld walk forward", lens: "camcorder zoom lens", light: "warm sodium streetlights, blue hour sky", mood: "nostalgic" }, "vhs"],
+  ["smoke-bw", { subject: "Thick smoke swirling on a dark stage", action: "rising through a single hard spotlight", camera: "slow orbit around the light beam", lens: "50mm lens", light: "one hard top light, deep shadows", mood: "dramatic, poster-like" }, "bw"],
+] as [string, Shot, string][]).map(([name, shot, grade]) => [name, shotPrompt(shot, grade)]);
 
 await mkdir(out, { recursive: true });
 const results = await Promise.allSettled(shots.map(async ([name, prompt]) => {
