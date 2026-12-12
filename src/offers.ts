@@ -4,6 +4,7 @@ import type { TransactionSql } from "postgres";
 import { db } from "./db.js";
 import { DealSchema } from "./deal.js";
 import { UserError } from "./store.js";
+import { actName, getProfiles } from "./profile.js";
 
 // Brand marketplace.
 // Open offers: a brand posts a detailed offer, artists apply with a song (plan) and a note, the brand approves or
@@ -88,6 +89,7 @@ async function award(tx: TransactionSql, offer: Row, artist: { id: string; name:
 
 // Artist applies to an open offer with one of their plans.
 export async function applyToOffer(user: { sub: string; name?: string; email: string }, offerId: string, planId: string, note: string) {
+  const name = await actName(user.sub, user.name ?? user.email);
   return db().begin(async (tx) => {
     const [o] = (await tx`select * from offers where id = ${offerId} for update`) as Row[];
     if (!o) throw new UserError("offer not found");
@@ -96,10 +98,10 @@ export async function applyToOffer(user: { sub: string; name?: string; email: st
     if (o.status !== "open") throw new UserError("this offer is no longer open");
     if (o.target_user && o.target_user !== user.sub) throw new UserError("this bid is for another artist");
     await availablePlan(tx, user.sub, planId);
-    await tx`insert into applications (id, offer_id, artist_id, artist_name, plan_id, note) values (${randomUUID()}, ${offerId}, ${user.sub}, ${user.name ?? user.email}, ${planId}, ${note.slice(0, 500)})
+    await tx`insert into applications (id, offer_id, artist_id, artist_name, plan_id, note) values (${randomUUID()}, ${offerId}, ${user.sub}, ${name}, ${planId}, ${note.slice(0, 500)})
       on conflict (offer_id, artist_id) do update set plan_id = excluded.plan_id, note = excluded.note, status = 'pending'`;
     if (!o.target_user) return "applied";
-    await award(tx, o, { id: user.sub, name: user.name ?? user.email }, planId);
+    await award(tx, o, { id: user.sub, name }, planId);
     return "accepted";
   });
 }
@@ -133,7 +135,7 @@ export async function recordArtistPayment(owner: string, offerId: string) {
 }
 
 export async function premiumArtists() {
-  return db()`select id, name from users where premium and role = 'artist' order by name limit 50`;
+  return db()`select id, coalesce(nullif(profile->'artist'->>'name', ''), name) as name from users where premium and role = 'artist' order by 2 limit 50`;
 }
 
 export async function invoiceData(userId: string, offerId: string) {
@@ -141,10 +143,17 @@ export async function invoiceData(userId: string, offerId: string) {
   if (!o || o.status !== "accepted" || (o.owner_id !== userId && o.accepted_by !== userId)) return null;
   const amount = o.amount === null ? 0 : Number(o.amount);
   const fee = Math.round(amount * EARCUT_FEE * 100) / 100;
+  const brandProfile = (await getProfiles(o.owner_id)).brand;
+  const artist = o.accepted_by ? (await getProfiles(o.accepted_by)).artist : undefined;
+  const group = artist?.kind === "group" && artist.members.length ? artist : undefined;
   return {
     number: `EC-${new Date(o.accepted_at ?? o.created_at).getFullYear()}-${o.invoice_no ?? 1000}`,
     date: new Date(o.accepted_at ?? o.created_at), demo: String(o.owner_id).startsWith("demo-") || String(o.accepted_by).startsWith("demo-"),
-    brand: (o.deal as { brand: string }).brand, brandAccount: o.brand_name, artist: o.accepted_name ?? "Artist",
+    brand: (o.deal as { brand: string }).brand, brandAccount: brandProfile?.billingName || brandProfile?.company || o.brand_name,
+    brandBilling: brandProfile ? { address: brandProfile.billingAddress, vatId: brandProfile.vatId, email: brandProfile.contactEmail } : null,
+    artist: o.accepted_name ?? "Artist",
+    payee: group ? group.payee || group.name : null,
+    split: group ? group.members.map((m) => ({ name: m.name, role: m.role, share: m.share, amount: Math.round(amount * m.share) / 100 })) : [],
     product: (o.deal as { product: string }).product, details: o.details ?? {}, currency: o.currency ?? "EUR",
     artistFee: amount, earcutFee: fee, total: Math.round((amount + fee) * 100) / 100, feeRate: EARCUT_FEE,
   };

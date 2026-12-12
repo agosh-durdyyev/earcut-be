@@ -7,9 +7,14 @@ import type { invoiceData } from "./offers.js";
 type Data = NonNullable<Awaited<ReturnType<typeof invoiceData>>>;
 const GREEN = "#4f7f2e", INK = "#1e1f1c", MUTED = "#6b6a66", LINE = "#dddcd8";
 
+// The built-in Helvetica only covers Latin-1: fold ă ș ț ł … to plain letters so names never print as garbage.
+const latin1 = (v: string) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x00-\xff€–—‘’“”…·]/g, "?");
+
 export function invoicePdf(d: Data): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: "A4", margin: 56, info: { Title: `Earcut invoice ${d.number}`, Author: "Earcut" } });
+    const text = doc.text.bind(doc);
+    doc.text = ((t: unknown, ...rest: unknown[]) => (text as (...a: unknown[]) => PDFKit.PDFDocument)(typeof t === "string" ? latin1(t) : t, ...rest)) as typeof doc.text;
     const chunks: Buffer[] = [];
     doc.on("data", (c: Buffer) => chunks.push(c));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
@@ -34,8 +39,9 @@ export function invoicePdf(d: Data): Promise<Buffer> {
       doc.font("Helvetica").fontSize(11).fillColor(INK);
       lines.forEach((l, i) => doc.text(l, x, y + 16 + i * 15, { width: W / 3 - 10 }));
     };
-    col("Bill to", [d.brand, d.brandAccount], 56);
-    col("Artist", [d.artist], 56 + W / 3);
+    const billing = [d.brandBilling?.address, d.brandBilling?.vatId && `VAT ${d.brandBilling.vatId}`].filter((l): l is string => !!l);
+    col("Bill to", [d.brand, ...(d.brandAccount && d.brandAccount !== d.brand ? [d.brandAccount] : []), ...billing].slice(0, 4), 56);
+    col("Artist", [d.artist, ...(d.payee ? [`Paid to ${d.payee}`] : [])], 56 + W / 3);
     col("Campaign", [d.product, `${d.details.deliverables ?? 1} videos${d.details.deadline ? `, by ${d.details.deadline}` : ""}`], 56 + (2 * W) / 3);
 
     y += 92;
@@ -55,6 +61,18 @@ export function invoicePdf(d: Data): Promise<Buffer> {
     y += 8;
     doc.font("Helvetica-Bold").fontSize(13).fillColor(INK).text("Total due", 56, y, { width: W - 140, align: "right" });
     doc.fillColor(GREEN).text(money(d.total), 56, y, { width: W - 12, align: "right" });
+
+    if (d.split.length) {
+      y += 44;
+      doc.font("Helvetica-Bold").fontSize(9).fillColor(MUTED).text("ARTIST FEE SPLIT (AS AGREED BY THE MEMBERS)", 56, y, { characterSpacing: 1 });
+      y += 16;
+      for (const m of d.split) {
+        doc.font("Helvetica").fontSize(10).fillColor(INK).text(`${m.name}${m.role ? `, ${m.role}` : ""} · ${m.share}%`, 68, y, { width: W - 160 });
+        doc.text(money(m.amount), 56, y, { width: W - 12, align: "right" });
+        y += 15;
+      }
+      y -= 14;
+    }
 
     y += 50;
     doc.font("Helvetica-Bold").fontSize(9).fillColor(MUTED).text("DISCLOSURE", 56, y, { characterSpacing: 1 });

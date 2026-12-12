@@ -5,6 +5,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
 import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
+import { getProfiles, profileFor, saveProfile } from "./profile.js";
 import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists, recordArtistPayment } from "./offers.js";
 import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
@@ -124,12 +125,22 @@ app.post("/auth/demo", async (c) => {
     knownUsers.add(result.user.sub);
     await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
+    await seedDemoProfile(result.user.sub, role);
     return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
 });
 
 app.get("/auth/me", async (c) => c.json({ user: { ...c.get("user"), role: await getRole(c.get("user").sub) } }));
 // Switch between the artist and brand Studio.
+// Onboarding profile per role: GET -> { role, artist?, brand? }; PUT /profile/:role { ...fields } -> { profile }.
+app.get("/profile", async (c) => c.json(await profileFor(c.get("user").sub)));
+app.put("/profile/:role", async (c) => {
+  const role = c.req.param("role");
+  if (role !== "artist" && role !== "brand") return c.json({ error: "not found" }, 404);
+  const r = await saveProfile(c.get("user").sub, role, await c.req.json().catch(() => ({})));
+  return "error" in r ? c.json(r, 400) : c.json(r);
+});
+
 app.patch("/auth/role", async (c) => {
   const { role } = (await c.req.json().catch(() => ({}))) as { role?: string };
   if (!isRole(role)) return c.json({ error: "role must be artist or brand" }, 400);
@@ -691,6 +702,15 @@ const server = serve({ fetch: app.fetch, port }, () => {
 
 // Railway stops the old container with SIGTERM on every deploy: exit cleanly so it isn't reported as a crash.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 8000).unref(); });
+
+// Demo accounts skip onboarding (fictional names; never overwrites a profile edited during the demo).
+async function seedDemoProfile(userId: string, role: "artist" | "brand") {
+  if ((await getProfiles(userId))[role]) return;
+  const value = role === "artist"
+    ? { discipline: "musician", kind: "solo", name: "Global Records roster (demo)", onboarded: true }
+    : { company: "Fizz & Co", website: "", category: "Drinks", billingName: "Fizz & Co (demo brand)", onboarded: true };
+  await saveProfile(userId, role, value);
+}
 
 // The demo brand starts with a few open offers (fictional brand, no images needed).
 async function seedDemoOffers(owner: string) {
