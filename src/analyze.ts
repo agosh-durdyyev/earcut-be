@@ -1,0 +1,198 @@
+import { spawn } from "node:child_process";
+
+// Song analysis without external services: ffmpeg decodes, we compute energy,
+// tempo, beat grid, a hook window and evenly timed lyric lines.
+
+const SR = 22050; // analysis sample rate (mono)
+const HOP = 512; // samples per frame (~23 ms)
+const FPS = SR / HOP;
+
+export type LyricLine = { t: number; end: number; text: string };
+export type Analysis = {
+  durationSec: number;
+  bpm: number;
+  beats: number[]; // seconds
+  bars: number[]; // seconds, every 4th beat
+  hook: { start: number; end: number; score: number };
+  lyrics: LyricLine[];
+  peaks: number[]; // 0..1, for drawing the waveform
+};
+
+export function decodeToPcm(file: string): Promise<Float32Array> {
+  return new Promise((resolve, reject) => {
+    const ff = spawn("ffmpeg", ["-v", "error", "-i", file, "-ac", "1", "-ar", String(SR), "-f", "f32le", "pipe:1"]);
+    const chunks: Buffer[] = [];
+    let err = "";
+    ff.stdout.on("data", (d: Buffer) => chunks.push(d));
+    ff.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    ff.on("error", reject);
+    ff.on("close", (code) => {
+      if (code !== 0) return reject(new Error(`ffmpeg failed: ${err.trim() || code}`));
+      const buf = Buffer.concat(chunks);
+      const aligned = new ArrayBuffer(buf.byteLength - (buf.byteLength % 4));
+      new Uint8Array(aligned).set(buf.subarray(0, aligned.byteLength));
+      resolve(new Float32Array(aligned));
+    });
+  });
+}
+
+function rmsFrames(pcm: Float32Array): Float32Array {
+  const n = Math.floor(pcm.length / HOP);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    for (let j = i * HOP; j < (i + 1) * HOP; j++) s += pcm[j] * pcm[j];
+    out[i] = Math.sqrt(s / HOP);
+  }
+  return out;
+}
+
+// Onset strength: positive change in log energy, minus a local mean.
+function onsetEnvelope(rms: Float32Array): Float32Array {
+  const n = rms.length;
+  const log = rms.map((v) => Math.log(1e-6 + v));
+  const flux = new Float32Array(n);
+  for (let i = 1; i < n; i++) flux[i] = Math.max(0, log[i] - log[i - 1]);
+  const w = Math.round(FPS * 0.5);
+  const out = new Float32Array(n);
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    acc += flux[i];
+    if (i >= w) acc -= flux[i - w];
+    out[i] = Math.max(0, flux[i] - acc / Math.min(i + 1, w));
+  }
+  return out;
+}
+
+function estimateTempo(env: Float32Array): number {
+  const minLag = Math.floor((60 / 180) * FPS);
+  const maxLag = Math.ceil((60 / 70) * FPS);
+  const scores: number[] = [];
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let s = 0;
+    for (let i = lag; i < env.length; i++) s += env[i] * env[i - lag];
+    scores[lag] = s / (env.length - lag);
+  }
+  // Prefer tempos near 120 BPM a little (log-Gaussian weight), as most pop sits 85-170.
+  let best = minLag;
+  let bestScore = -Infinity;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const bpm = (60 * FPS) / lag;
+    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120) / 0.9, 2));
+    const sc = scores[lag] * w;
+    if (sc > bestScore) (bestScore = sc), (best = lag);
+  }
+  // Parabolic refinement for sub-frame precision.
+  const a = scores[best - 1] ?? scores[best];
+  const b = scores[best];
+  const c = scores[best + 1] ?? scores[best];
+  const d = a - 2 * b + c;
+  const refined = d !== 0 ? best + (0.5 * (a - c)) / d : best;
+  return (60 * FPS) / refined;
+}
+
+// Jointly refine tempo (±3 BPM, 0.05 steps) and phase so the grid doesn't drift over a full song.
+function beatGrid(env: Float32Array, roughBpm: number, durationSec: number): { bpm: number; beats: number[] } {
+  const comb = (period: number, phase: number) => {
+    let s = 0;
+    for (let t = phase; t < env.length; t += period) {
+      const i = Math.round(t);
+      s += Math.max(env[i - 1] ?? 0, env[i] ?? 0, env[i + 1] ?? 0);
+    }
+    return s;
+  };
+  let best = { bpm: roughBpm, phase: 0, score: -1 };
+  for (let bpm = roughBpm - 3; bpm <= roughBpm + 3; bpm += 0.05) {
+    const period = (60 / bpm) * FPS;
+    for (let phase = 0; phase < period; phase += 1) {
+      const sc = comb(period, phase);
+      if (sc > best.score) best = { bpm, phase, score: sc };
+    }
+  }
+  // Sub-frame phase polish.
+  const period = (60 / best.bpm) * FPS;
+  for (let phase = best.phase - 1; phase <= best.phase + 1; phase += 0.1) {
+    if (phase < 0) continue;
+    const sc = comb(period, phase);
+    if (sc > best.score) best = { ...best, phase, score: sc };
+  }
+  const beats: number[] = [];
+  for (let t = best.phase; t / FPS < durationSec; t += period) beats.push(+(t / FPS).toFixed(3));
+  return { bpm: best.bpm, beats };
+}
+
+function findHook(rms: Float32Array, bars: number[], durationSec: number, lengthSec: number) {
+  const prefix = new Float64Array(rms.length + 1);
+  for (let i = 0; i < rms.length; i++) prefix[i + 1] = prefix[i] + rms[i];
+  const mean = (a: number, b: number) => {
+    const i = Math.max(0, Math.floor(a * FPS));
+    const j = Math.min(rms.length, Math.floor(b * FPS));
+    return j > i ? (prefix[j] - prefix[i]) / (j - i) : 0;
+  };
+  const songMean = mean(0, durationSec) || 1;
+  const len = Math.min(lengthSec, durationSec);
+  const candidates = bars.length ? bars : Array.from({ length: Math.floor(durationSec) }, (_, i) => i);
+  let best = { start: 0, end: len, score: -Infinity };
+  for (const start of candidates) {
+    if (start + len > durationSec) break;
+    // Skip intros: mild penalty in the first 12% of the song.
+    const introPenalty = start < durationSec * 0.12 ? 0.85 : 1;
+    const score = (mean(start, start + len) / songMean) * introPenalty;
+    if (score > best.score) best = { start, end: start + len, score };
+  }
+  return { start: +best.start.toFixed(3), end: +best.end.toFixed(3), score: +best.score.toFixed(3) };
+}
+
+// Spread lyric lines across the hook window, each starting on a bar line.
+export function timeLyrics(text: string | undefined, hook: { start: number; end: number }, bars: number[]): LyricLine[] {
+  const lines = (text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  const slots = bars.filter((b) => b >= hook.start - 0.01 && b < hook.end);
+  const starts =
+    slots.length >= lines.length
+      ? lines.map((_, i) => slots[Math.floor((i * slots.length) / lines.length)])
+      : lines.map((_, i) => hook.start + (i * (hook.end - hook.start)) / lines.length);
+  return lines.map((textLine, i) => ({
+    t: +starts[i].toFixed(3),
+    end: +(i + 1 < lines.length ? starts[i + 1] : hook.end).toFixed(3),
+    text: textLine,
+  }));
+}
+
+function waveformPeaks(pcm: Float32Array, points = 240): number[] {
+  const size = Math.max(1, Math.floor(pcm.length / points));
+  const out: number[] = [];
+  let max = 1e-6;
+  for (let p = 0; p < points; p++) {
+    let m = 0;
+    for (let i = p * size; i < Math.min(pcm.length, (p + 1) * size); i++) m = Math.max(m, Math.abs(pcm[i]));
+    out.push(m);
+    max = Math.max(max, m);
+  }
+  return out.map((v) => +(v / max).toFixed(3));
+}
+
+export async function analyzeSong(file: string, opts: { lyrics?: string; hookLengthSec?: number } = {}): Promise<Analysis> {
+  const pcm = await decodeToPcm(file);
+  if (pcm.length < SR * 5) throw new Error("Audio is shorter than 5 seconds");
+  const durationSec = +(pcm.length / SR).toFixed(3);
+  const rms = rmsFrames(pcm);
+  const env = onsetEnvelope(rms);
+  // Fold into 85-175 BPM: half/double-tempo mistakes are common, and for beat cuts
+  // a doubled grid of a slow song still lands on the beat.
+  let rough = estimateTempo(env);
+  while (rough < 85) rough *= 2;
+  while (rough >= 175) rough /= 2;
+  const { bpm, beats } = beatGrid(env, rough, durationSec);
+  const bars = beats.filter((_, i) => i % 4 === 0);
+  const hook = findHook(rms, bars, durationSec, opts.hookLengthSec ?? 15);
+  return {
+    durationSec,
+    bpm: +bpm.toFixed(1),
+    beats,
+    bars,
+    hook,
+    lyrics: timeLyrics(opts.lyrics, hook, bars),
+    peaks: waveformPeaks(pcm),
+  };
+}

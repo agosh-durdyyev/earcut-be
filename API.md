@@ -6,7 +6,10 @@ Base URL: `http://localhost:8787` (dashboard reads `VITE_API_URL`). JSON in, JSO
 |---|---|---|---|---|
 | GET | `/health` | — | `{ ok: true }` | ✅ |
 | POST | `/hooks` | `{ artist, title, genre?, lyrics?, template, count? }` | `{ hooks: [{ text, angle, why }] }` | ✅ |
-| POST | `/analyze` | multipart: `audio` file, `lyrics?` | `{ songId, bpm, beats: number[], durationSec, hook: { start, end }, lyrics: [{ t, text }] }` | ⏳ |
+| POST | `/analyze` | multipart: `audio` (mp3/wav/m4a), `lyrics?` (one line per row), `title?`, `artist?`, `hookLength?` (s, default 15) | `Song` (below) | ✅ |
+| GET | `/songs/:id` | — | `Song` | ✅ |
+| PATCH | `/songs/:id` | `{ hook?: { start, end }, lyrics?: string }` — hook handles moved / lyrics edited; re-times lyrics | `Song` | ✅ |
+| GET | `/songs/:id/audio` | — | the audio file (for the waveform player) | ✅ |
 | POST | `/pack` | `{ songId, templates: string[], hooksPerTemplate: 3 }` | `{ packId, videos: [{ id, template, hook, status }] }` | ⏳ |
 | GET | `/pack/:packId` | — | same as above, `status: queued|rendering|ready`, `url` when ready | ⏳ |
 | POST | `/render` | `{ videoId, hook }` (swap hook) | `{ videoId, version, status }` | ⏳ |
@@ -14,3 +17,19 @@ Base URL: `http://localhost:8787` (dashboard reads `VITE_API_URL`). JSON in, JSO
 Templates: `pov_text`, `reply_to_fan`, `green_screen`, `lyric_react`.
 Hook angles: `relatable`, `curiosity`, `lyric_spotlight`, `challenge`, `story`.
 Every video carries `label: "ai_assisted" | "human_filmed" | "mixed"`.
+
+## Song
+
+```ts
+{
+  songId: string; title?: string; artist?: string;
+  durationSec: number; bpm: number;          // tempo folded into 85–175
+  beats: number[]; bars: number[];           // seconds; bars = every 4th beat
+  hook: { start: number; end: number; score: number }; // loudest 15 s, starts on a bar
+  lyrics: { t: number; end: number; text: string }[];  // lines spread over the hook on bar lines
+  peaks: number[];                           // 240 values 0..1 for drawing the waveform
+}
+```
+
+Analysis runs locally (ffmpeg decode + energy-based tempo/beat tracking), ~0.1 s for a 90 s song.
+Lyric timing is an even spread, not speech recognition — the studio lets the user nudge lines.
