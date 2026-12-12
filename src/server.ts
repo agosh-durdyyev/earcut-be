@@ -4,7 +4,8 @@ import { cors } from "hono/cors";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
-import { authConfigured, currentUser, signInWithGoogle, type User } from "./auth.js";
+import { authConfigured, currentUser, demoSession, signInWithGoogle, type User } from "./auth.js";
+import { acceptOffer, closeOffer, createOffer, listOffers } from "./offers.js";
 import { db, migrate, upsertUser } from "./db.js";
 import { createPlan, getPlan, listPlans, restylePlan, setPlanDeal, updatePlan, UserError } from "./store.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
@@ -79,7 +80,7 @@ app.get("/health", async (c) => {
 
 // Everything except health, sign-in and the market list needs a signed-in user.
 const knownUsers = new Set<string>(); // users already upserted by this process
-const OPEN = new Set(["/health", "/auth/google", "/markets"]);
+const OPEN = new Set(["/health", "/auth/google", "/auth/demo", "/markets"]);
 app.use("*", async (c, next) => {
   if (c.req.method === "OPTIONS" || OPEN.has(c.req.path) || c.req.path.startsWith("/media/")) return next();
   const user = await currentUser(c);
@@ -103,6 +104,19 @@ app.post("/auth/google", async (c) => {
   } catch (err) {
     return c.json({ error: (err as Error).message }, authConfigured() ? 401 : 503);
   }
+});
+
+// POST /auth/demo { role: "artist" | "brand" } -> { token, user }  (pitch demo accounts)
+app.post("/auth/demo", async (c) => {
+  const { role } = (await c.req.json().catch(() => ({}))) as { role?: string };
+  if (role !== "artist" && role !== "brand") return c.json({ error: "role must be artist or brand" }, 400);
+  try {
+    const result = await demoSession(role);
+    await upsertUser(result.user, false);
+    knownUsers.add(result.user.sub);
+    if (role === "brand") await seedDemoOffers(result.user.sub);
+    return c.json(result);
+  } catch (err) { return c.json({ error: (err as Error).message }, 503); }
 });
 
 app.get("/auth/me", (c) => c.json({ user: c.get("user") }));
@@ -471,6 +485,20 @@ app.get("/media/pack/:id", async (c) => {
 });
 
 // Signed, expiring audio link (for the browser player and the renderer). Supports range requests for seeking.
+// Offers board: brands post, artists accept onto a plan.
+app.get("/offers", async (c) => c.json({ offers: await listOffers(c.get("user").sub) }));
+app.post("/offers", async (c) => {
+  try { return c.json({ offerId: await createOffer(c.get("user").sub, (await c.req.json().catch(() => ({}))) as { deal?: unknown; budget?: unknown }) }); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+});
+app.post("/offers/:id/accept", async (c) => {
+  const { planId } = (await c.req.json().catch(() => ({}))) as { planId?: string };
+  if (!planId || !isId(planId) || !isId(c.req.param("id"))) return c.json({ error: "pick one of your plans" }, 400);
+  try { return c.json(await acceptOffer(c.get("user"), c.req.param("id"), planId)); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? (err.message.includes("not found") ? 404 : 409) : 500); }
+});
+app.delete("/offers/:id", async (c) => (isId(c.req.param("id")) && await closeOffer(c.get("user").sub, c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "offer not found" }, 404));
+
 // Brand deals: product image upload, then attach to a plan.
 app.post("/deals/image", async (c) => {
   const form = await c.req.parseBody();
@@ -606,3 +634,15 @@ const server = serve({ fetch: app.fetch, port }, () => {
 
 // Railway stops the old container with SIGTERM on every deploy: exit cleanly so it isn't reported as a crash.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 8000).unref(); });
+
+// The demo brand starts with a few open offers (fictional brand, no images needed).
+async function seedDemoOffers(owner: string) {
+  const [n] = await db()`select count(*)::int as n from offers where owner_id = ${owner}`;
+  if (n.n > 0) return;
+  const seeds = [
+    { deal: { brand: "Fizz & Co", product: "Sparkling Lime, 330 ml", brief: "Summer evenings with friends, outdoors, light and fun", cta: "Find it in stores" }, budget: "€800 for 5 videos" },
+    { deal: { brand: "Fizz & Co", product: "Zero Mango", brief: "Festival season, dancing, energy without sugar", cta: "Try Zero Mango" }, budget: "€1,200 for 7 videos" },
+    { deal: { brand: "Fizz & Co", product: "Cold Brew Can", brief: "Late nights in the studio, creative flow", cta: "Stay up with Fizz" }, budget: "€500 for 3 videos" },
+  ];
+  for (const s of seeds) await createOffer(owner, s);
+}

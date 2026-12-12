@@ -127,6 +127,18 @@ export async function migrate() {
       duration real not null,
       created_at timestamptz not null default now()
     )`;
+  await sql`
+    create table if not exists offers (
+      id uuid primary key,
+      owner_id text not null references users(id) on delete cascade,
+      deal jsonb not null,               -- brand, product, brief, cta, image
+      budget text,
+      status text not null default 'open', -- open | accepted | closed
+      accepted_by text references users(id) on delete set null,
+      accepted_name text,
+      plan_id uuid references plans(id) on delete set null,
+      created_at timestamptz not null default now()
+    )`;
   await sql`create index if not exists chats_owner on chats(owner_id, updated_at desc)`;
   await sql`create index if not exists songs_owner on songs(owner_id, created_at desc)`;
   await sql`create index if not exists plans_owner on plans(owner_id, created_at desc)`;

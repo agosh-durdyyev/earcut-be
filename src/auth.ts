@@ -36,3 +36,15 @@ export async function currentUser(c: Context): Promise<User | null> {
     return null;
   }
 }
+
+// Demo accounts for the pitch: one click, no Google. Fictional people; sessions last a day.
+export const DEMO_USERS: Record<"artist" | "brand", User> = {
+  artist: { sub: "demo-artist", email: "artist@demo.earcut.com", name: "Luna Vale (demo artist)" },
+  brand: { sub: "demo-brand", email: "brand@demo.earcut.com", name: "Fizz & Co (demo brand)" },
+};
+export async function demoSession(role: "artist" | "brand") {
+  if (!SECRET) throw new Error("sessions are not configured");
+  const user = DEMO_USERS[role];
+  const token = await sign({ ...user, exp: Math.floor(Date.now() / 1000) + 86400 }, SECRET, "HS256");
+  return { token, user };
+}
