@@ -4,6 +4,9 @@ import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const run = promisify(execFile);
 import { db } from "./db.js";
 import type { Shot } from "./look.js";
 
@@ -16,7 +19,9 @@ export type Clip = { id: string; src: string; duration: number; author: string; 
 
 const pexelsKey = () => process.env.PEXELS_API_KEY?.trim();
 const pixabayKey = () => process.env.PIXABAY_API_KEY?.trim();
-export const footageConfigured = () => !!(pixabayKey() || pexelsKey());
+// Wikimedia Commons needs no key, so footage is always available; Pixabay/Pexels add more and better results.
+export const footageConfigured = () => true;
+const keyedFootage = () => !!(pixabayKey() || pexelsKey());
 export const CLIP_DIR = join(process.env.UPLOAD_DIR ?? join(process.cwd(), "uploads"), "clips");
 const PUBLIC_URL = process.env.PUBLIC_API_URL ?? "https://api.earcut.com";
 
@@ -62,11 +67,11 @@ async function searchPixabay(q: string): Promise<Clip[]> {
 }
 
 // One provider's results for a query, cached 7 days (Pixabay asks for at least 24 h).
-async function searchOne(provider: "pixabay" | "pexels", q: string): Promise<Clip[]> {
+async function searchOne(provider: "pixabay" | "pexels" | "commons", q: string): Promise<Clip[]> {
   const key = `${provider}:${q}`;
   const [cached] = await db()`select results from footage_cache where query = ${key} and fetched_at > now() - interval '7 days'`;
   if (cached) return cached.results as Clip[];
-  const run = provider === "pixabay" ? searchPixabay : searchPexels;
+  const run = provider === "pixabay" ? searchPixabay : provider === "commons" ? searchCommons : searchPexels;
   // Tag-based search often needs every word to match: fall back to the first two words, then the first.
   const words = q.split(" ");
   let clips = await run(q);
@@ -77,10 +82,27 @@ async function searchOne(provider: "pixabay" | "pexels", q: string): Promise<Cli
   return clips;
 }
 
+// Wikimedia Commons: openly licensed filmed footage (public domain / CC). Short clips, at least 640 px, under 80 MB.
+type CommonsPage = { title: string; imageinfo?: { url: string; descriptionurl: string; width: number; height: number; size: number; mime: string; duration?: number; extmetadata?: Record<string, { value: string }> }[] };
+export async function searchCommons(query: string): Promise<Clip[]> {
+  const params = new URLSearchParams({ action: "query", format: "json", generator: "search", gsrsearch: `filetype:video ${query}`, gsrnamespace: "6", gsrlimit: "20", prop: "imageinfo", iiprop: "url|size|mime|extmetadata", iiextmetadatafilter: "LicenseShortName|Artist" });
+  const res = await fetch(`https://commons.wikimedia.org/w/api.php?${params}`, { headers: { "user-agent": "Earcut/1.0 (https://earcut.com)" }, signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) return [];
+  const pages = Object.values(((await res.json()) as { query?: { pages?: Record<string, CommonsPage> } }).query?.pages ?? {});
+  const strip = (h = "") => h.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return pages.flatMap((p) => {
+    const i = p.imageinfo?.[0];
+    if (!i || !/^video\//.test(i.mime) || !i.duration || i.duration < 4 || i.size > 80e6 || Math.min(i.width, i.height) < 640) return [];
+    const license = i.extmetadata?.LicenseShortName?.value ?? "";
+    if (/nc|nd/i.test(license.replace(/cc0/i, ""))) return []; // no non-commercial / no-derivatives
+    return [{ id: `commons:${p.title}`, src: i.url, duration: Math.min(i.duration, 30), author: `${strip(i.extmetadata?.Artist?.value) || "Wikimedia Commons"} (${license || "free licence"})`, page: i.descriptionurl, query, portrait: i.height > i.width }];
+  }).sort((a, b) => Number(b.portrait) - Number(a.portrait)).map(({ portrait: _p, ...c }) => c).slice(0, 8);
+}
+
 // Every connected library is searched; results are interleaved so a shot mixes sources.
 async function search(query: string): Promise<Clip[]> {
   const q = query.toLowerCase().replace(/\s+/g, " ").trim();
-  const providers = [...(pixabayKey() ? ["pixabay" as const] : []), ...(pexelsKey() ? ["pexels" as const] : [])];
+  const providers = [...(pixabayKey() ? ["pixabay" as const] : []), ...(pexelsKey() ? ["pexels" as const] : []), ...(keyedFootage() ? [] : ["commons" as const])];
   const lists = (await Promise.allSettled(providers.map((p) => searchOne(p, q)))).flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   const mixed: Clip[] = [];
   for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (l[i]) mixed.push(l[i]);
@@ -104,6 +126,16 @@ const downloads = new Map<string, Promise<void>>();
 async function download(src: string, file: string) {
   try { if ((await stat(file)).size > 0) return; } catch { /* not cached yet */ }
   await mkdir(CLIP_DIR, { recursive: true });
+  if (/^https:\/\/upload\.wikimedia\.org\//.test(src)) {
+    // Commons serves WebM/Ogg originals: make a 30 s vertical H.264 copy like the other providers' MP4s.
+    const tmp = `${file}.${process.pid}.part.mp4`;
+    try {
+      await run("ffmpeg", ["-v", "error", "-y", "-user_agent", "Earcut/1.0 (https://earcut.com)", "-t", "30", "-i", src,
+        "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", tmp], { timeout: 180_000 });
+      await rename(tmp, file);
+    } finally { await rm(tmp, { force: true }); }
+    return;
+  }
   const res = await fetch(src, { signal: AbortSignal.timeout(60_000) });
   if (!res.ok || !res.body) throw new Error(`clip download failed (${res.status})`);
   if (Number(res.headers.get("content-length")) > 60e6) throw new Error("clip too large");
@@ -116,7 +148,7 @@ async function download(src: string, file: string) {
 
 // Swap provider URLs in the cuts for our own copies. Clips that fail to download keep the provider URL.
 export async function localizeFootage<T extends { src: string }>(cuts: T[]): Promise<T[]> {
-  const urls = [...new Set(cuts.map((c) => c.src).filter((s) => /^https:\/\/(videos\.pexels\.com|player\.vimeo\.com|cdn\.pixabay\.com)\//.test(s)))];
+  const urls = [...new Set(cuts.map((c) => c.src).filter((s) => /^https:\/\/(videos\.pexels\.com|player\.vimeo\.com|cdn\.pixabay\.com|upload\.wikimedia\.org)\//.test(s)))];
   const local = new Map<string, string>();
   await Promise.all(urls.map(async (src) => {
     const name = clipName(src);

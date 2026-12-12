@@ -160,7 +160,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
       credits = cuts.flatMap(({ clip }) => (!clip.page || seen.has(clip.page) ? [] : (seen.add(clip.page), [{ author: clip.author, page: clip.page }])));
     }
   }
-  if (song.video && direction?.background !== "gradient") {
+  if (song.video) {
     const pace = direction?.pace ?? "groove";
     footage = musicVideoCuts(song.video, start, cutPoints(len, song.bars.map(rel).filter((t) => t > 0 && t < len), beats, pace), pace === "frantic" ? 2 : 3, rnd);
     credits = undefined;
@@ -222,7 +222,8 @@ export async function videoForPost(owner: string, planId: string, market: string
   const direction = plan.direction;
   let pools: Clip[][] | undefined;
   const build = async () => {
-    if (direction?.background === "footage") pools ??= await footageFor(direction.shots).catch(() => []);
+    // "gradient" plans (made before footage was always available) get footage too.
+    if (direction && direction.background !== "clips") pools ??= await footageFor(direction.shots).catch(() => []);
     if (direction?.background === "clips") pools ??= await clipPools(owner);
     const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools);
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
@@ -246,7 +247,8 @@ export async function videoForPost(owner: string, planId: string, market: string
   if (!v) return v;
   // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
   const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
-  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook;
+  const hasFootage = !!v.spec.footage?.length || !direction;
+  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage;
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
   const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : await build();
