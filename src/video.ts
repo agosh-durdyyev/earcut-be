@@ -233,6 +233,8 @@ export async function videoForPost(owner: string, planId: string, market: string
   };
   const palette = (await findBrandKit(owner, plan.song.artist))?.palette;
   const deal = (plan as { deal?: Deal }).deal;
+  // Lyrics on screen are optional (plans made before the switch keep them).
+  const showLyrics = (plan.brief as { lyrics?: boolean } | undefined)?.lyrics ?? true;
   const direction = plan.direction;
   const build = async () => {
     let pools: Clip[][] = [];
@@ -265,10 +267,10 @@ export async function videoForPost(owner: string, planId: string, market: string
       const found = await Promise.all(wanted.map((t) => footageFor([{ concept: t, query: queries[t] } as never]).catch(() => [])));
       linePools = Object.fromEntries(wanted.flatMap((t, i) => (found[i][0]?.length ? [[t, found[i][0]]] : [])));
     }
-    const spec = buildSpec(song, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
+    const spec = buildSpec(showLyrics ? song : { ...song, lyrics: [] }, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
     if (deal) applyDeal(spec, deal);
-    if (spec.source) spec.source.visuals = `${spec.source.visuals}:${dealKey(deal)}`;
+    if (spec.source) spec.source.visuals = `${spec.source.visuals}:${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
     return palette ? applyBrandPalette(spec, palette) : spec;
   };
   const [existing] = await db()`select id from videos where plan_id = ${planId} and market = ${market} and post_index = ${index} and owner_id = ${owner}`;
@@ -290,7 +292,7 @@ export async function videoForPost(owner: string, planId: string, market: string
   // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
   const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
   const hasFootage = !!v.spec.footage?.length || !direction;
-  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === `lines3:${song.video ? 0 : song.aiShots?.length ?? 0}:${dealKey(deal)}`;
+  const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && hasFootage && v.spec.source?.visuals === `lines3:${song.video ? 0 : song.aiShots?.length ?? 0}:${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
   const updated = samePost && palette ? applyBrandPalette(v.spec, palette) : await build();
