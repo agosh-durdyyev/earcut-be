@@ -11,6 +11,19 @@ import { agentRoutes } from "./agent.js";
 import { getVideo, listVideos, verifyAudio, videoForPost } from "./video.js";
 import { enqueueRender, fileSize, renderProgress, resumeRenders, signedLink, verifyLink } from "./render.js";
 import { ZipArchive } from "archiver";
+import { execFile } from "node:child_process";
+
+function readFileTags(file: string, name: string): Promise<{ title?: string; artist?: string }> {
+  return new Promise((resolve) => {
+    execFile("ffprobe", ["-v", "error", "-show_entries", "format_tags=title,artist,album_artist", "-of", "json", file], { timeout: 10_000 }, (err, out) => {
+      let t: Record<string, string> = {};
+      try { if (!err) t = Object.fromEntries(Object.entries(JSON.parse(out).format?.tags ?? {}).map(([k, v]) => [k.toLowerCase(), String(v).trim()])); } catch { /* none */ }
+      const base = name.replace(/\.[^.]+$/, "");
+      const m = base.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+      resolve({ title: t.title || (m ? m[2] : undefined), artist: t.artist || t.album_artist || (m ? m[1] : undefined) });
+    });
+  });
+}
 import { MARKETS, TEMPLATES, type MarketCode, type PlanRequest } from "./plan.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
@@ -105,8 +118,10 @@ app.post("/analyze", async (c) => {
       lyrics: typeof form.lyrics === "string" ? form.lyrics : undefined,
       hookLengthSec: Number(form.hookLength) || undefined,
     });
-    const title = typeof form.title === "string" && form.title ? form.title : null;
-    const artist = typeof form.artist === "string" && form.artist ? form.artist : null;
+    // fall back to the file's own tags, then the file name
+    const tags = await readFileTags(file, audio.name);
+    const title = (typeof form.title === "string" && form.title.trim()) || tags.title || null;
+    const artist = (typeof form.artist === "string" && form.artist.trim()) || tags.artist || null;
     await db()`insert into songs (id, owner_id, title, artist, file, analysis)
       values (${songId}, ${c.get("user").sub}, ${title}, ${artist}, ${file}, ${db().json(analysis as never)})`;
     return c.json(pub({ songId, file, ...analysis, title: title ?? undefined, artist: artist ?? undefined }));
