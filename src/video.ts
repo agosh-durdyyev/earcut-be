@@ -14,6 +14,8 @@ import { clipPools, userClipFile } from "./clips.js";
 import { stat } from "node:fs/promises";
 import { lineVisuals } from "./linevisuals.js";
 import type { Deal } from "./deal.js";
+import { fitSource } from "./footage-timing.js";
+import { visualKey } from "./visual-key.js";
 
 // VideoSpec: every video is JSON. Templates are pure functions song + post + style -> spec.
 // Remotion (in earcut-dashboard/src/video) draws any spec; the server renders the same component.
@@ -57,7 +59,7 @@ export type VideoSpec = {
   source?: { hook: string; caption: string; template: string; look?: string; visuals?: string }; // the post (and look) this was built from; a change triggers a new version
 };
 export type SpecLook = Omit<Look, "vibe" | "pace"> & { vibe: string; aiLabel?: boolean };
-export type FootageCut = { src: string; from: number; to: number; offset: number };
+export type FootageCut = { src: string; from: number; to: number; offset: number; sourceDuration?: number };
 
 const PALETTES: [string, string][] = [["#222222", "#3b5a2a"], ["#1d2a33", "#3f7f8f"], ["#2a2233", "#6a5c8f"], ["#332a1d", "#a8873f"], ["#331d24", "#8f3f55"], ["#1f2b24", "#2f6f55"]];
 const FILTERS: VideoSpec["style"]["filter"][] = ["none", "grain", "warm", "none"];
@@ -87,16 +89,15 @@ function cutPoints(len: number, bars: number[], beats: number[], pace: Look["pac
   return [...points, len];
 }
 
-// The song's own music video: most cuts stay in sync with the audio (the artist sings on the beat); every few
-// cuts jump to another moment of the video for variety.
-function musicVideoCuts(video: { src: string; duration: number }, songStart: number, points: number[], jumpEvery: number, rnd: () => number): FootageCut[] {
+// Original performance footage stays synchronized to the song; random jumps
+// made visible singing drift away from the original audio.
+function musicVideoCuts(video: { src: string; duration: number }, songStart: number, points: number[]): FootageCut[] {
   const cuts: FootageCut[] = [];
   for (let i = 0; i < points.length - 1; i++) {
     const from = points[i], to = points[i + 1], span = to - from;
-    const synced = songStart + from;
-    const jump = i > 0 && i % jumpEvery === 0;
-    const offset = jump ? Math.round(rnd() * Math.max(0, video.duration - span - 0.5) * 100) / 100 : synced;
-    cuts.push({ src: video.src, from, to, offset: Math.min(Math.max(0, offset), Math.max(0, video.duration - span)) });
+    const offset = songStart + from;
+    if (offset + span > video.duration + 1 / 30) throw new UserError("the selected song section extends beyond the source video");
+    cuts.push({ src: video.src, from, to, offset, sourceDuration: video.duration });
   }
   return cuts;
 }
@@ -126,7 +127,7 @@ function cutFootage(pools: Clip[][], points: number[], rnd: () => number, openin
     const choices = varied.length ? varied : candidates;
     const clip = choices[Math.floor(rnd() * choices.length)];
     const offset = Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100;
-    cuts.push({ src: clip.src, from: fitted[i], to: fitted[i + 1], offset, clip });
+    cuts.push({ src: clip.src, from: fitted[i], to: fitted[i + 1], offset, sourceDuration: clip.duration, clip });
   }
   return cuts;
 }
@@ -190,9 +191,9 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
         const usable = pool && pool.filter((clip) => clip.duration >= span + 0.1 && clip.src !== cuts[i - 1]?.src && clip.src !== cuts[i + 1]?.src);
         if (!usable?.length) continue;
         const clip = usable[Math.floor(rnd() * usable.length)];
-        Object.assign(cut, { clip, src: clip.src, offset: Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100 });
+        Object.assign(cut, { clip, src: clip.src, sourceDuration: clip.duration, offset: Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100 });
       }
-      footage = cuts.map(({ clip: _clip, ...cut }) => cut);
+      footage = cuts.flatMap(({ clip: _clip, ...cut }) => fitSource(cut));
       const seen = new Set<string>();
       credits = cuts.flatMap(({ clip }) => (!clip.page || seen.has(clip.page) ? [] : (seen.add(clip.page), [{ author: clip.author, page: clip.page }])));
     }
@@ -200,7 +201,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
   if (song.video && song.video.duration >= 1) {
     const pace = direction?.pace ?? "groove";
     const points = cutPoints(len, song.bars.map(rel).filter((t) => t > 0 && t < len), beats, pace);
-    footage = musicVideoCuts(song.video, start, fitCuts(points, song.video.duration), pace === "frantic" ? 2 : 3, rnd);
+    footage = musicVideoCuts(song.video, start, fitCuts(points, song.video.duration));
     credits = undefined;
   }
   return {
@@ -210,7 +211,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
     style, beats,
     scenes: [{ id: "s1", role: "hook", start: 0, end: hookEnd, layers: hookLayers }, { id: "s2", role: "body", start: hookEnd, end: endStart, layers: bodyLayers }, endcard],
     label: "ai_assisted",
-    source: { visuals: `lines3:${song.video ? 0 : song.aiShots?.length ?? 0}`, hook: post.hook, caption: post.caption, template: post.template, look: direction?.id },
+    source: { visuals: visualKey(song, direction?.background), hook: post.hook, caption: post.caption, template: post.template, look: direction?.id },
   };
 }
 
@@ -301,7 +302,8 @@ export async function videoForPost(owner: string, planId: string, market: string
     : useAi ? [...new Map((song.aiShots ?? []).filter((s) => s.src && s.duration >= 3.8).map((s) => [s.src, s])).values()] : [];
   // Smooth ad-style shots of the brand's product, made once per product photo; videos pick them up when ready.
   const product = await getProductShots(deal).catch(() => ({ shots: [] as { src: string; duration: number }[], state: undefined }));
-  const source = `lines4:${perVideo ? `0:g${ai.length}c` : ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
+  const selectedVisuals = visualKey({ video: perVideo ? undefined : song.video, aiShots: [...ai, ...product.shots] }, useAi || product.shots.length ? "ai" : direction?.background);
+  const source = `lines4:${perVideo ? `0:g${ai.length}c` : ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}:${selectedVisuals}`;
   const build = async () => {
     // Only videos that are (re)built use product shots, so start making them here.
     if (!product.shots.length && product.state?.state !== "running") void startProductShots(deal).catch(() => {});
@@ -350,7 +352,7 @@ export async function videoForPost(owner: string, planId: string, market: string
       const body = spec.scenes.find((sc) => sc.role === "body");
       if (body) spec.footage = placeProductShots(spec.footage, product.shots, body.start, body.end);
     }
-    if (spec.footage) spec.footage = await localizeFootage(spec.footage);
+    if (spec.footage) spec.footage = await localizeFootage(spec.footage.flatMap((cut) => fitSource(cut, spec.format.fps)));
     if (perVideo) {
       // Generated videos are pure footage: no opening line, product card, end card or logo. The "Paid partnership"
       // tag stays, because the ad label is required; the opening line lives on in the post's caption.

@@ -1,28 +1,13 @@
 // AI b-roll for videos: ElevenLabs Flows video (Seedance 2.5 / Veo 3.1) with structured, cinematographer-style prompts.
 // Billable per generation; failed generations are not charged (ElevenLabs docs).
+import { realisticShotPrompt } from "./shot-quality.js";
 
 const BASE = "https://api.elevenlabs.io/v1/flows/video";
 
 // Higgsfield-style prompting: one subject, one action, one camera move, a lens, light and a film look.
 export type Shot = { subject: string; action: string; camera?: string; lens?: string; light?: string; mood?: string };
-const GRADE_STYLE: Record<string, string> = {
-  film: "35mm film, soft grain, warm highlights, muted blacks",
-  teal_orange: "teal and orange grade, cinematic contrast",
-  vivid: "saturated colours, punchy contrast, music video look",
-  dream: "pastel tones, soft bloom, hazy light",
-  natural: "natural colour, handheld phone footage feel",
-  vhs: "90s camcorder look, slight colour bleed, soft focus",
-  bw: "high contrast black and white, deep shadows",
-};
 export function shotPrompt(shot: Shot, grade = "film"): string {
-  return [
-    `${shot.subject}, ${shot.action}.`,
-    `Camera: ${shot.camera ?? "slow push-in"}, ${shot.lens ?? "35mm lens, shallow depth of field"}.`,
-    `Light: ${shot.light ?? "soft natural light"}.`,
-    shot.mood ? `Mood: ${shot.mood}.` : "",
-    `Style: ${GRADE_STYLE[grade] ?? GRADE_STYLE.film}, vertical 9:16 composition with the subject centred.`,
-    "One continuous shot, realistic physics, smooth motion. No text, no logos, no watermarks, no recognisable people or faces.",
-  ].filter(Boolean).join(" ");
+  return realisticShotPrompt(shot, grade);
 }
 
 type Gen = { id: string; status: "pending" | "generating" | "completed" | "failed"; content_url?: string; error_message?: string; failure_reason?: string };

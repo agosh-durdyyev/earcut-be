@@ -105,7 +105,7 @@ export function placeProductShots<T extends { src: string; from: number; to: num
       const merged = next && inBody(next) && !picks.includes(i + 1) && shot.duration >= next.to - cut.from + 0.1;
       const to = merged ? next.to : cut.to;
       if (shot.duration >= to - cut.from + 0.1) {
-        out.push({ ...cut, src: shot.src, to, offset: Math.round(Math.min(0.5, shot.duration - (to - cut.from) - 0.05) * 100) / 100 });
+        out.push({ ...cut, src: shot.src, to, sourceDuration: shot.duration, offset: Math.round(Math.min(0.5, shot.duration - (to - cut.from) - 0.05) * 100) / 100 });
         n++;
         if (merged) i++;
         continue;

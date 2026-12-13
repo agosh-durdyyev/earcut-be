@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { db } from "./db.js";
 import { cachedClipFile, localizeFootage } from "./footage.js";
+import { generateOrderedShots } from "./shot-quality.js";
 
 // AI shots: a small set of generated b-roll shots per song (Google Veo 3.1 Fast on fal), written from the lyrics
 // like a director's shot list. Every video of the song cuts these on the beat; a shot made for a line plays while
@@ -21,7 +22,7 @@ const higgsfieldConfigured = () => !!process.env.HF_CREDENTIALS?.includes(":");
 export const aiShotsConfigured = () => !!process.env.FAL_KEY?.trim() || higgsfieldConfigured();
 
 export type AiShot = { src: string; duration: number; line?: string; prompt: string };
-export type AiShotsState = { state: "running" | "done" | "failed"; done: number; total: number; error?: string; startedAt: string };
+export type AiShotsState = { state: "running" | "done" | "failed"; done: number; total: number; generated?: number; failed?: number; error?: string; startedAt: string };
 
 const client = new Anthropic();
 const Plan = z.object({
@@ -154,27 +155,21 @@ export async function startAiShots(owner: string, song: ShotSong, opts: ShotOpti
 }
 
 async function generateAiShots(song: ShotSong, opts: ShotOptions, total: number, started: string) {
+  let latest = { done: 0, generated: 0, failed: 0 };
   try {
     const plan = await planShots(song, total, opts);
     const grade = opts.grade ?? "film";
-    let done = 0;
     if (plan.shots.length < total) throw new Error("the shot list is incomplete");
-    const results = await Promise.all(plan.shots.slice(0, total).map(async (s): Promise<AiShot | null> => {
+    const { shots, failed } = await generateOrderedShots(plan.shots.slice(0, total), async (s): Promise<AiShot> => {
       const p = shotPrompt(s, plan.world, grade);
-      try {
-        return { ...await generateClip(p), line: s.line.trim() || undefined, prompt: p };
-      } catch (err) {
-        console.warn("ai shot failed:", (err as Error).message);
-        return null;
-      } finally {
-        done++;
-        await setState(song.songId, { state: "running", done, total, startedAt: started }).catch(() => {});
-      }
-    }));
-    const shots = results.filter((shot): shot is AiShot => shot !== null);
+      return { ...await generateClip(p), line: s.line.trim() || undefined, prompt: p };
+    }, (progress) => {
+      latest = progress;
+      return setState(song.songId, { state: "running", ...progress, total, startedAt: started });
+    });
     if (new Set(shots.map((shot) => shot.src)).size !== total) throw new Error("the full set of usable AI shots wasn't ready");
-    await setState(song.songId, { state: "done", done: total, total, startedAt: started }, shots);
+    await setState(song.songId, { state: "done", done: total, total, generated: shots.length, failed, startedAt: started }, shots);
   } catch (err) {
-    await setState(song.songId, { state: "failed", done: 0, total, error: (err as Error).message.slice(0, 200), startedAt: started }).catch(() => {});
+    await setState(song.songId, { state: "failed", ...latest, total, error: (err as Error).message.slice(0, 200), startedAt: started }).catch(() => {});
   }
 }
