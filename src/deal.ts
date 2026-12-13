@@ -24,6 +24,12 @@ export async function saveDealImage(file: File): Promise<string> {
   const ext = TYPES[file.type];
   if (!ext) throw new Error("Use a PNG, JPG or WebP image.");
   if (file.size > 8 * 1024 * 1024) throw new Error("Images can be up to 8 MB.");
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const is = (...b: number[]) => b.every((v, i) => head[i] === v);
+  const real = file.type === "image/png" ? is(0x89, 0x50, 0x4e, 0x47)
+    : file.type === "image/jpeg" ? is(0xff, 0xd8, 0xff)
+    : is(0x52, 0x49, 0x46, 0x46) && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50; // RIFF....WEBP
+  if (!real) throw new Error("That file isn't a real image. Use a PNG, JPG or WebP.");
   await mkdir(DEAL_DIR, { recursive: true });
   const name = `${randomUUID()}.${ext}`;
   await writeFile(join(DEAL_DIR, name), Buffer.from(await file.arrayBuffer()));

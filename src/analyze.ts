@@ -30,7 +30,10 @@ export function decodeToPcm(file: string): Promise<Float32Array> {
     ff.stderr.on("data", (d: Buffer) => (err += d.toString()));
     ff.on("error", reject);
     ff.on("close", (code) => {
-      if (code !== 0) return reject(new Error(`ffmpeg failed: ${err.trim() || code}`));
+      if (code !== 0) {
+        console.warn("ffmpeg could not decode", file, "-", err.trim().slice(0, 300) || `exit ${code}`);
+        return reject(new Error("Couldn't read that audio. Try an MP3, WAV, M4A or MP4."));
+      }
       const buf = Buffer.concat(chunks);
       const aligned = new ArrayBuffer(buf.byteLength - (buf.byteLength % 4));
       new Uint8Array(aligned).set(buf.subarray(0, aligned.byteLength));
@@ -237,6 +240,9 @@ function waveformPeaks(pcm: Float32Array, points = 240): number[] {
 export async function analyzeSong(file: string, opts: { lyrics?: string; hookLengthSec?: number } = {}): Promise<Analysis> {
   const pcm = await decodeToPcm(file);
   if (pcm.length < SR * 5) throw new Error("Audio is shorter than 5 seconds");
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; }
+  if (peak < 0.002) throw new Error("No audible sound found in this file. Check that it isn't silent or muted.");
   const durationSec = +(pcm.length / SR).toFixed(3);
   const rms = rmsFrames(pcm);
   const env = onsetEnvelope(rms);

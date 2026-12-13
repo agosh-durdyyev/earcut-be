@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { HTTPException } from "hono/http-exception";
 import Anthropic from "@anthropic-ai/sdk";
 import { writeHooks, type HookRequest } from "./claude.js";
 import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } from "./analyze.js";
@@ -49,7 +50,8 @@ import { createReadStream } from "node:fs";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 
-const UPLOADS = join(process.cwd(), "uploads");
+// Same root as clips, renders, voiceovers and deal images (UPLOAD_DIR), so one volume holds everything.
+const UPLOADS = process.env.UPLOAD_DIR ?? join(process.cwd(), "uploads");
 await mkdir(UPLOADS, { recursive: true });
 await migrate();
 await migrateMessages();
@@ -77,8 +79,10 @@ type Env = { Variables: { user: User } };
 const app = new Hono<Env>();
 app.use("*", cors({ origin: (o) => o ?? "*" }));
 app.onError((err, c) => {
+  if (err instanceof HTTPException) return err.getResponse();
   if (err instanceof OfferRequired) return c.json({ error: err.message }, 409);
   if (err instanceof UserError) return c.json({ error: err.message }, 400);
+  if (err instanceof SyntaxError && /JSON/i.test(err.message)) return c.json({ error: "The request body isn't valid JSON." }, 400);
   console.error(err);
   return c.text("Internal Server Error", 500);
 });
@@ -351,8 +355,7 @@ app.patch("/songs/:id", async (c) => {
 app.get("/songs/:id/audio", async (c) => {
   const song = await loadSong(c.req.param("id"), c.get("user"));
   if (!song) return c.json({ error: "song not found" }, 404);
-  const type = song.file.endsWith(".wav") ? "audio/wav" : song.file.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg";
-  return new Response(Readable.toWeb(createReadStream(song.file)) as ReadableStream, { headers: { "content-type": type } });
+  return serveAudio(song.file, c.req.header("range"));
 });
 app.get("/markets", (c) => c.json({ markets: MARKETS, templates: TEMPLATES, footage: footageConfigured(), aiVideo: aiShotsConfigured() }));
 
