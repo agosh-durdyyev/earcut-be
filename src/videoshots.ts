@@ -30,6 +30,7 @@ export async function planShotsState(keys: string[]) {
     state: running.length ? "running" as const : states.some((s) => s.state === "failed") ? "failed" as const : "done" as const,
     done: states.reduce((n, s) => n + (s.state === "running" ? s.done : s.total), 0),
     total: keys.length * SHOTS_PER_VIDEO,
+    error: states.find((s) => s.state === "failed")?.error,
   };
 }
 
@@ -50,7 +51,7 @@ export async function startVideoShots(input: Input) {
 }
 
 async function generate({ key, song, hook, deal, grade, notes }: Input, total: number) {
-  let done = 0;
+  let done = 0, lastError = "";
   const save = (s: VideoShotsState, shots?: VideoShot[]) => (shots
     ? db()`update video_shots set state = ${db().json(s as never)}, shots = ${db().json(shots as never)}, updated_at = now() where key = ${key}`
     : db()`update video_shots set state = ${db().json(s as never)}, updated_at = now() where key = ${key}`).catch(() => {});
@@ -68,12 +69,13 @@ async function generate({ key, song, hook, deal, grade, notes }: Input, total: n
       try { return { ...await generateClip(p), line: s.line.trim() || undefined, prompt: p }; }
       catch (err) {
         const e = err as Error & { status?: number; body?: unknown };
+        lastError = e.message;
         console.warn("video shot failed:", e.status ?? "", e.message, JSON.stringify(e.body ?? "").slice(0, 300));
         return null;
       } finally { done++; await save({ state: "running", done, total }); }
     }));
     const shots = results.filter((s): s is VideoShot => s !== null);
-    if (shots.length < 2) throw new Error("too few shots were generated");
+    if (shots.length < 2) throw new Error(/balance|locked/i.test(lastError) ? "fal.ai has no credit left. Top up, then build again." : "too few shots were generated");
     await save({ state: "done", done: total, total }, shots);
   } catch (err) {
     await save({ state: "failed", done, total, error: (err as Error).message.slice(0, 200) });
