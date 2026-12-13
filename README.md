@@ -81,6 +81,7 @@ We built with AI coding agents and treated them like fast teammates whose work w
 - **Tools and skills from [agosh.space/tools](https://agosh.space/tools).** We picked the tools and agent skills we built with from this collection.
 - **An idea pool for new features.** New feature ideas went into `ideas.html` first. We weighed them there before building anything, and the features we built started from it. It's published, password-protected, at earcut.com/ideas.
 - **We set the direction; the agents did the typing.** Product decisions, copy, what to cut and what to keep were ours. Many commits are reversals we asked for after looking at the result. Examples: no "AI-assisted" badge, lyrics off by default, the artist posts from their own account, no fan accounts.
+- **An LLM as a judge.** A separate model reviewed the agents' work and sense-checked it before we accepted it. It was a second pair of eyes on what the coding agents produced, so mistakes were caught before they shipped.
 - **A handover file** recorded the state of the project: what's live, what's on which branch, the rules and decisions already made. That way every new agent session started from the facts instead of guessing. We rewrote it when the idea changed.
 - **Inside the product,** Claude (Anthropic API, Opus 5.5) runs the Studio agent, writes the openings in each language and writes the shot lists from lyrics. Veo 3.1 Fast renders AI shots, and ElevenLabs does transcription and voiceover.
 
