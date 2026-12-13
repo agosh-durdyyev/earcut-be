@@ -134,7 +134,7 @@ app.post("/auth/demo", async (c) => {
     knownUsers.add(result.user.sub);
     await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
-    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); }
+    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); await demoMotansOnly(result.user.sub); }
     await seedDemoProfile(result.user.sub, role);
     return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
@@ -877,6 +877,35 @@ async function moveDemoFizzDeal(artist: string) {
     await tx`update applications set plan_id = ${to} where plan_id = ${from}`;
     await tx`update plans set data = jsonb_set(data, '{brief}', coalesce(data->'brief', '{}'::jsonb) || '{"protagonist":"man"}'::jsonb) where id = ${to}`;
     await tx`delete from plans where id = ${from} and owner_id = ${artist}`;
+  });
+}
+
+// One-off, demo account only (13 Dec): the demo is about The Motans. Nordwind moves to a "Versus" plan with a
+// male lead; the Rouă Skin and Velour deals (on another artist's song) go back to open offers and their plans are
+// removed. Does nothing once the old plans are gone.
+const DEMO_MOTANS = {
+  move: { offer: "e487ec1c-89a5-4f04-a312-e0e8a07e4a0b", from: "a5f0b731-bea8-48f6-b3d2-a5a2b0735ac4", to: "7ab13f0e-1dc5-47bb-8c6a-e34fc4163197" },
+  reopen: [{ offer: "18676fe7-a99d-490d-9955-cd6e0447cd46", plan: "f99f370d-c98b-4e09-8e6d-65fae973d44a" }, { offer: "3205f96d-d3cc-4b16-87d2-504b648a0866", plan: "9428d317-d2a0-4d64-8a2d-7ab138b7f6a5" }],
+};
+async function demoMotansOnly(artist: string) {
+  const { move, reopen } = DEMO_MOTANS;
+  await db().begin(async (tx) => {
+    const [to] = await tx`select id from plans where id = ${move.to} and owner_id = ${artist}`;
+    const [from] = await tx`select id from plans where id = ${move.from} and owner_id = ${artist}`;
+    if (to && from) {
+      await tx`update offers set plan_id = ${move.to}, artist_paid_at = coalesce(artist_paid_at, now()) where id = ${move.offer} and plan_id = ${move.from} and accepted_by = ${artist}`;
+      await tx`update applications set plan_id = ${move.to} where plan_id = ${move.from}`;
+      await tx`update plans set data = jsonb_set(data, '{brief}', coalesce(data->'brief', '{}'::jsonb) || '{"protagonist":"man"}'::jsonb) where id = ${move.to}`;
+      await tx`delete from plans where id = ${move.from} and owner_id = ${artist}`;
+    }
+    for (const r of reopen) {
+      const [plan] = await tx`select id from plans where id = ${r.plan} and owner_id = ${artist}`;
+      if (!plan) continue;
+      await tx`update offers set status = 'open', accepted_by = null, accepted_name = null, plan_id = null, accepted_at = null, invoice_no = null, artist_paid_at = null
+        where id = ${r.offer} and accepted_by = ${artist}`;
+      await tx`delete from applications where offer_id = ${r.offer} and artist_id = ${artist}`;
+      await tx`delete from plans where id = ${r.plan} and owner_id = ${artist}`;
+    }
   });
 }
 
