@@ -114,8 +114,10 @@ function cutFootage(pools: Clip[][], points: number[], rnd: () => number, openin
   for (let i = 0; i < fitted.length - 1; i++) {
     const pool = i === 0 && opening.length ? opening : pools[(i - (opening.length ? 1 : 0)) % pools.length] ?? opening;
     const span = fitted[i + 1] - fitted[i];
-    const usable = pool.filter((clip) => clip.duration >= span - 0.001);
-    const candidates = usable.length ? usable : all.filter((clip) => clip.duration >= span - 0.001);
+    // A cut must not outlast its clip (the tail would freeze on the last frame): prefer clips with 0.1 s to spare.
+    const fitting = (clips: Clip[]) => { const roomy = clips.filter((clip) => clip.duration >= span + 0.1); return roomy.length ? roomy : clips.filter((clip) => clip.duration >= span - 0.001); };
+    const usable = fitting(pool);
+    const candidates = usable.length ? usable : fitting(all);
     const varied = candidates.filter((clip) => clip.src !== cuts.at(-1)?.src);
     const choices = varied.length ? varied : candidates;
     const clip = choices[Math.floor(rnd() * choices.length)];
@@ -180,7 +182,8 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
         const line = lines.find((l) => cut.from >= l.t - 0.05 && cut.from < l.end);
         const pool = line && linePools[line.text.trim()];
         const span = cut.to - cut.from;
-        const usable = pool && pool.filter((clip) => clip.duration >= span - 0.001 && clip.src !== cuts[i - 1]?.src && clip.src !== cuts[i + 1]?.src);
+        // Keep the cut's own clip rather than freeze on a short one.
+        const usable = pool && pool.filter((clip) => clip.duration >= span + 0.1 && clip.src !== cuts[i - 1]?.src && clip.src !== cuts[i + 1]?.src);
         if (!usable?.length) continue;
         const clip = usable[Math.floor(rnd() * usable.length)];
         Object.assign(cut, { clip, src: clip.src, offset: Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100 });
