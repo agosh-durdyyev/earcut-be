@@ -2,6 +2,7 @@ import { timeLyrics } from "./analyze.js";
 import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { MARKETS } from "./plan.js";
+import { getProductShots, placeProductShots, startProductShots } from "./productshots.js";
 import { getPlan, isId, OfferRequired, UserError } from "./store.js";
 import { aiShotsConfigured, MIN_AI_SHOTS, startAiShots, type AiShotsState } from "./aishots.js";
 import { signedLink } from "./media.js";
@@ -289,7 +290,10 @@ export async function videoForPost(owner: string, planId: string, market: string
   const direction = plan.direction;
   const useAi = direction?.background === "ai" && !song.video;
   const ai = useAi ? [...new Map((song.aiShots ?? []).filter((s) => s.src && s.duration >= 3.8).map((s) => [s.src, s])).values()] : [];
-  const source = `lines4:${ai.length}:${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
+  // Smooth ad-style shots of the brand's product, made once per product photo; videos pick them up when ready.
+  const product = await getProductShots(deal).catch(() => ({ shots: [] as { src: string; duration: number }[], state: undefined }));
+  if (!product.shots.length && product.state?.state !== "running") void startProductShots(deal).catch(() => {});
+  const source = `lines4:${ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
   const build = async () => {
     if (!song.video && (!direction || direction.background === "gradient")) throw new UserError(FOOTAGE_REQUIRED);
     let pools: Clip[][] = [];
@@ -326,6 +330,10 @@ export async function videoForPost(owner: string, planId: string, market: string
       linePools = Object.fromEntries(wanted.flatMap((t, i) => (found[i][0]?.length ? [[t, found[i][0]]] : [])));
     }
     const spec = buildSpec(showLyrics ? song : { ...song, lyrics: [] }, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
+    if (spec.footage && product.shots.length) {
+      const body = spec.scenes.find((sc) => sc.role === "body");
+      if (body) spec.footage = placeProductShots(spec.footage, product.shots, body.start, body.end);
+    }
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
     applyDeal(spec, deal);
     if (spec.source) spec.source.visuals = source;

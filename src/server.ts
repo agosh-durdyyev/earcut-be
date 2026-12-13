@@ -13,6 +13,7 @@ import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers,
 import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
 import { campaignPostDate, createPlan, getPlan, listPlans, OfferRequired, restylePlan, updatePlan, UserError, type CampaignWindow } from "./store.js";
+import { getProductShots } from "./productshots.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
@@ -422,10 +423,16 @@ function present<T extends { videoId: string; file: string | null; status: strin
   const fresh = !!file && v.status === "ready" && v.renderedVersion === v.version;
   return { ...rest, progress: renderProgress(v.videoId) ?? null, downloadUrl: fresh ? signedLink("video", v.videoId) : null, stale: !!file && v.renderedVersion !== v.version };
 }
-app.get("/videos", async (c) => c.json({
-  videos: (await listVideos(c.get("user").sub, c.req.query("planId"))).map((v) => present(v!)),
-  voiceoverEnabled: voiceoverEnabled(),
-}));
+app.get("/videos", async (c) => {
+  const owner = c.get("user").sub, planId = c.req.query("planId");
+  const plan = planId ? await getPlan(owner, planId).catch(() => null) : null;
+  const product = plan?.offerAccepted ? await getProductShots(plan.deal).catch(() => null) : null;
+  return c.json({
+    videos: (await listVideos(owner, planId)).map((v) => present(v!)),
+    voiceoverEnabled: voiceoverEnabled(),
+    productShots: product?.state ? { ...product.state, ready: product.shots.length } : null,
+  });
+});
 app.get("/videos/:id", async (c) => {
   const v = await getVideo(c.get("user").sub, c.req.param("id"));
   return v ? c.json(present(v)) : c.json({ error: "video not found" }, 404);

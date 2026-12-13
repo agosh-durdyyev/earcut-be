@@ -84,7 +84,7 @@ type ShotSong = { songId: string; title: string; artist: string; lyrics: { text:
 type ShotOptions = { count?: number; grade?: string; notes?: string; facts?: string; replace?: boolean };
 const run = promisify(execFile);
 
-async function checkAiShot(src: string) {
+export async function checkAiShot(src: string) {
   const file = cachedClipFile(src);
   if (!file) throw new Error("couldn't save the generated shot");
   const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",
