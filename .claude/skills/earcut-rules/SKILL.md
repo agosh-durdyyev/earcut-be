@@ -22,7 +22,7 @@ These are decisions the team already made. Don't reopen them in code or copy.
 - AI-generated examples on the sites are labelled as AI-generated.
 
 ## Footage
-- Allowed: the artist's own music video and clips, AI shots (Veo via fal), Wikimedia Commons (open licences, credited), Pixabay, Pexels.
+- Allowed: the artist's own music video and clips, AI shots (Higgsfield Seedance 2.5, with Veo via fal as fallback), Wikimedia Commons (open licences, credited), Pixabay, Pexels.
 - Never other artists' music videos or songs. No logos, intros, title cards or animations from stock.
 
 ## Language and branding

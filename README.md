@@ -17,7 +17,7 @@ Earcut connects brands and artists. A brand posts an offer. An artist applies wi
 
 - **Our own beat detection, with no music API.** ffmpeg decodes the song, and our own code finds the tempo, the beat grid and the hook. It catches the classic half-time mistake (hip-hop and ballads read at double speed) and refines tempo and beat timing together, so cuts stay on the beat for a whole song.
 - **An AI agent that edits videos in plain words.** Claude runs the Studio agent with 10 real tools, including `create_plan`, `write_hooks`, `set_look`, `update_post` and `set_campaign_dates`. "Make it darker and faster" actually changes the video.
-- **AI shots that follow the lyrics.** Claude writes a shot for each lyric line, and Veo renders it. The edit shows that shot while the line is sung. It costs about $1.60 per song, generated once.
+- **AI shots that follow the lyrics.** Claude writes a shot for each lyric line, and Higgsfield (Seedance 2.5) renders it. The edit shows that shot while the line is sung. It costs about $1.60 per song, generated once.
 - **Rights are part of the product.** A song is blocked unless it's released and the artist holds the rights. Videos can't be generated until a brand deal is accepted, which keeps both permissions and AI costs under control.
 - **What you preview is what renders.** The Studio preview and the final MP4 come from the same Remotion code. An MP4 takes about 26 s to render, and the render queue picks up where it left off after a restart.
 - **Openings written natively in Romanian.** Claude writes them in Romanian from the start, not as translations. On the morning of 13 Dec we dropped English to focus on our first market, Romania.
@@ -35,7 +35,7 @@ flowchart LR
   U --> DASH
   DASH -- "REST + SSE" --> BE["api.earcut.com<br/>earcut-be"]
   BE --> PG[("PostgreSQL")]
-  BE --> AI["Claude · Veo · ElevenLabs"]
+  BE --> AI["Claude · Higgsfield · ElevenLabs"]
   BE -- "renders with the Studio's<br/>own Remotion bundle" --> DASH
   BE --> TG["Telegram<br/>sign-up alerts"]
 ```
@@ -86,6 +86,7 @@ All times are 12 Dec unless marked. They come from the git history of the three 
 | 19:53–20:45 | Campaign flow (dates, platform and promotion per post, payment status), artist and brand profiles (band members and fee split), onboarding per role, and messages between brand and artist. |
 | 20:15–20:35 | The landing site was rewritten brand-offer-first, with an animated Studio walkthrough in the hero. |
 | 20:42 | Meylis added the `/links` team page. |
+| 13 Dec ~08:50 | AI shots moved to Higgsfield (Seedance 2.5); Veo via fal stays as the fallback. Applying to an offer now takes just a song. |
 | 13 Dec 05:29–05:48 | Meylis fixed cuts that outran their footage clip (the video froze on the last frame), and made the theme carry across earcut.com and app.earcut.com. |
 | 13 Dec ~06:00 | Integration: we merged every working branch into `main` through pull requests, resolved the conflicts, deployed the backend and saved all unfinished work to branches. |
 | 13 Dec ~06:45 | Romanian only: we dropped the English market to focus on Romania first. We added PLATFORM.md, agent skills and an interactive, code-grounded architecture diagram at earcut.com/architecture. |
@@ -120,7 +121,7 @@ We built with AI coding agents and treated them like fast teammates whose work w
 - **Agent skills.** We turned our recurring workflows into Claude Code skills, stored in `.claude/skills/` in each repo: product rules, safe backend deploys, VideoSpec changes across both repos, production smoke tests, and shipping each site. Any new agent session loads them and follows the same steps we would. The full list is in [PLATFORM.md](PLATFORM.md#7-agent-skills).
 - **An interactive architecture diagram from a skill.** We used the open-source [architecture-diagram skill](https://github.com/konraddzbik/architecture-diagram-skill) to draw [earcut.com/architecture](https://earcut.com/architecture) from our own code. Every box and step links to the lines that implement it, and the skill's lint checks it.
 - **A handover file** recorded the state of the project: what's live, what's on which branch, the rules and decisions already made. That way every new agent session started from the facts instead of guessing. We rewrote it when the idea changed.
-- **Inside the product,** Claude (Anthropic API, Opus 5.5) runs the Studio agent, writes the Romanian openings and writes the shot lists from lyrics. Veo 3.1 Fast renders AI shots, and ElevenLabs does transcription and voiceover.
+- **Inside the product,** Claude (Anthropic API, Opus 5.5) runs the Studio agent, writes the Romanian openings and writes the shot lists from lyrics. Higgsfield (Seedance 2.5) renders AI shots, with Veo 3.1 Fast via fal as the fallback and for product shots, and ElevenLabs does transcription and voiceover.
 
 ## 6. Shipping and checking
 
@@ -145,7 +146,7 @@ We built with AI coding agents and treated them like fast teammates whose work w
 - **Footage we may use.** Wikimedia Commons (open licences, credited), Pixabay and Pexels. Never other artists' music videos or songs, and no logos or title cards.
 - **The artist stays in control.** They edit everything and post from their own account. Earcut never posts on anyone's behalf.
 - **Bands.** The brand pays one payee, and members split the fee by their own agreement. Earcut records the split but doesn't move money.
-- **Credits.** Every tool and source is listed in `earcut-be/CREDITS.md` and in the pitch: Claude and Anthropic, Remotion, Veo via fal, ElevenLabs, LRCLIB, Wikimedia Commons, Pixabay, Pexels, yt-dlp, Google Fonts, Noto emoji and lucide.
+- **Credits.** Every tool and source is listed in `earcut-be/CREDITS.md` and in the pitch: Claude and Anthropic, Remotion, Higgsfield, Veo via fal, ElevenLabs, LRCLIB, Wikimedia Commons, Pixabay, Pexels, yt-dlp, Google Fonts, Noto emoji and lucide.
 
 ## 8. Not finished yet
 
@@ -173,6 +174,6 @@ npm run dev            # http://localhost:8787
 
 - Set `ELEVENLABS_API_KEY` to enable lyrics transcription (Scribe) and voiceovers. The key needs Text to Speech access and access to the stock voices.
 - Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_REGISTRATIONS_CHAT_ID` to get first-time sign-up alerts in Telegram. The recipient must start the bot in the destination chat. Failed deliveries are retried independently of sign-in.
-- Set `FAL_KEY` for AI shots, and `PIXABAY_API_KEY` and `PEXELS_API_KEY` for stock footage.
+- Set `HF_CREDENTIALS` (Higgsfield key id:secret) for AI shots and `FAL_KEY` for the fallback and product shots, and `PIXABAY_API_KEY` and `PEXELS_API_KEY` for stock footage.
 
 API contract: [API.md](API.md). Credits: [CREDITS.md](CREDITS.md). Frontends: `earcut-dashboard` (the Studio) and `earcut-fe` (the landing site).

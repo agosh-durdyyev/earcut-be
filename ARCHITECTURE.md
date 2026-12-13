@@ -11,7 +11,7 @@ The diagram was built with the open-source [architecture-diagram skill](https://
 | Studio | app.earcut.com, the React 19 dashboard for artists and brands | [src/api.ts:3](https://github.com/agosh-durdyyev/earcut-dashboard/blob/25d49c7/src/api.ts#L3) |
 | earcut-be API | Hono + TypeScript on Railway, api.earcut.com | [src/server.ts:109-120](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/server.ts#L109-L120) |
 | Claude | claude-opus-5-5: openings, shot lists, the Studio agent | [src/plan.ts:9](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/plan.ts#L9) · [src/agent.ts:177-180](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/agent.ts#L177-L180) |
-| Veo 3.1 Fast | AI shots via fal, 9:16, 4 s each | [src/aishots.ts:14-17](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/aishots.ts#L14-L17) |
+| Higgsfield Seedance 2.5 | AI shots, 9:16 720p, 5 s each; Veo 3.1 Fast via fal is the fallback | [src/aishots.ts:17-20](https://github.com/agosh-durdyyev/earcut-be/blob/2864ef2/src/aishots.ts#L17-L20) |
 | Lyrics | LRCLIB, else ElevenLabs Scribe | [src/lyrics.ts:18-50](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/lyrics.ts#L18-L50) |
 | Stock footage | Wikimedia Commons, Pixabay, Pexels | [src/footage.ts:70-90](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/footage.ts#L70-L90) |
 | PostgreSQL | All data, Railway private network | [src/db.ts:6-16](https://github.com/agosh-durdyyev/earcut-be/blob/afab95e/src/db.ts#L6-L16) |
@@ -24,7 +24,7 @@ The diagram was built with the open-source [architecture-diagram skill](https://
 ## The six flows
 
 1. **Add a song:** upload or link a released track. Earcut's own analysis finds the tempo, beats and hook, and the lyrics come from LRCLIB or Scribe.
-2. **Make videos:** for an accepted offer, Claude writes Romanian openings and a shot per lyric line, Veo renders the shots, stock fills the gaps, and each video is built as a beat-cut VideoSpec.
+2. **Make videos:** for an accepted offer, Claude writes Romanian openings and a shot per lyric line, Higgsfield renders the shots, stock fills the gaps, and each video is built as a beat-cut VideoSpec.
 3. **Render MP4:** the queue renders with the Studio's own composition, so the MP4 matches the preview, and returns signed links and a zip pack.
 4. **Brand deal:** an offer, an application, approval (which unlocks generation) and a proforma invoice with the band split.
 5. **Agent:** "make it darker and faster" becomes a Claude tool call that updates the plan, streamed back over SSE.
@@ -55,14 +55,14 @@ sequenceDiagram
 
 ### Make videos (POST /plan)
 
-Claude writes; Veo shoots; Earcut cuts every video on the beat as a VideoSpec.
+Claude writes; Higgsfield shoots; Earcut cuts every video on the beat as a VideoSpec.
 
 ```mermaid
 sequenceDiagram
   participant n_user as Studio
   participant n_api as earcut-be API
   participant n_claude as Claude
-  participant n_veo as Veo 3.1 Fast
+  participant n_veo as Higgsfield Seedance 2.5
   participant n_stock as Stock footage
   participant n_pg as PostgreSQL
   autonumber 1

@@ -47,7 +47,7 @@ flowchart LR
 flowchart TB
   BE["earcut-be"]
   BE --> CLAUDE["Claude (Anthropic API)<br/>Studio agent, openings, shot lists"]
-  BE --> VEO["Veo 3.1 Fast via fal<br/>AI shots"]
+  BE --> VEO["Higgsfield Seedance 2.5<br/>AI shots (Veo via fal as fallback)"]
   BE --> EL["ElevenLabs<br/>Scribe lyrics, voiceover"]
   BE --> LRC["LRCLIB<br/>timed lyrics"]
   BE --> STOCK["Wikimedia Commons, Pixabay, Pexels<br/>stock footage"]
@@ -64,7 +64,7 @@ sequenceDiagram
   actor A as Artist
   participant S as Studio (app.earcut.com)
   participant API as API (earcut-be)
-  participant AI as Claude / Veo / ElevenLabs
+  participant AI as Claude / Higgsfield / ElevenLabs
   participant R as Render queue (Remotion)
 
   A->>S: Add a song (file, music video or link)
@@ -74,7 +74,7 @@ sequenceDiagram
   A->>S: Make videos (look, languages, footage)
   S->>API: create plan
   API->>AI: Romanian openings, shot list per lyric line
-  API->>AI: AI shots (Veo, once per song)
+  API->>AI: AI shots (Higgsfield, once per song)
   API->>API: build a VideoSpec per video (scenes, layers, beat-snapped cuts)
   S-->>A: live preview from the same spec
   A->>S: edit text, cuts, look (or ask the agent in plain words)
