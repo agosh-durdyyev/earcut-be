@@ -13,7 +13,7 @@ export type VideoShot = { src: string; duration: number; line?: string; prompt: 
 export type VideoShotsState = { state: "running" | "done" | "failed"; done: number; total: number; error?: string };
 
 export const videoShotsKey = (planId: string, market: string, index: number, hook: string, deal: Deal) =>
-  createHash("sha1").update(JSON.stringify([planId, market, index, hook, deal.brand, deal.product, deal.brief, 1])).digest("hex").slice(0, 20);
+  createHash("sha1").update(JSON.stringify([planId, market, index, hook, deal.brand, deal.product, deal.brief, 2])).digest("hex").slice(0, 20);
 
 export async function getVideoShots(key: string): Promise<{ state?: VideoShotsState; shots: VideoShot[] }> {
   const [row] = await db()`select state, shots from video_shots where key = ${key}`;
@@ -60,7 +60,8 @@ async function generate({ key, song, hook, deal, grade, notes }: Input, total: n
       `This is shot list for ONE short video of a paid partnership with ${deal.brand} (${deal.product}).`,
       `The video opens on this line of text: ${JSON.stringify(hook)}. Shot 1 must show that moment.`,
       `Brand brief (the world to film): ${deal.brief}`,
-      "Separate product close-ups are added later: do not show the product, packaging, brand names or logos in these shots.",
+      "Separate product close-ups are added later. People may use or hold the product naturally (a phone at the ear, a serum on the fingertips) when the brief is about using it, but never show brand names, logos or readable labels.",
+      "One fictional protagonist ties the video together: a young woman in her late twenties, invented for this video. She must not resemble the artist or any real or famous person. Show her in profile, from behind, in silhouette, or with her face partly hidden; she never looks into the lens.",
     ].join("\n");
     const plan = await planShots(song, total, { facts, notes });
     if (plan.shots.length < total) throw new Error("the shot list is incomplete");
