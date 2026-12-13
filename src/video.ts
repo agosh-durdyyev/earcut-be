@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { MARKETS } from "./plan.js";
 import { getProductShots, placeProductShots, startProductShots } from "./productshots.js";
+import { getVideoShots, startVideoShots, videoShotsKey, type VideoShot } from "./videoshots.js";
 import { getPlan, isId, OfferRequired, UserError } from "./store.js";
 import { aiShotsConfigured, MIN_AI_SHOTS, startAiShots, type AiShotsState } from "./aishots.js";
 import { signedLink } from "./media.js";
@@ -218,6 +219,7 @@ async function songRow(owner: string, songId: string): Promise<SongRow | null> {
   return { songId: r.id, title: r.title ?? "Untitled", artist: r.artist ?? "", ...r.analysis };
 }
 
+export const GENERATING = "AI footage is being prepared. Build the videos when all shots are ready.";
 const FOOTAGE_REQUIRED = "This video needs usable footage. Add a music video or clips, or choose stock footage in Restyle.";
 
 // Keep unfinished drafts out of the studio while leaving their plans available to rebuild.
@@ -289,11 +291,16 @@ export async function videoForPost(owner: string, planId: string, market: string
   const showLyrics = (plan.brief as { lyrics?: boolean } | undefined)?.lyrics ?? true;
   const direction = plan.direction;
   const useAi = direction?.background === "ai" && !song.video;
-  const ai = useAi ? [...new Map((song.aiShots ?? []).filter((s) => s.src && s.duration >= 3.8).map((s) => [s.src, s])).values()] : [];
+  // Paid partnerships generate each video's own shots from its opening line; other plans share the song's AI shots.
+  const perVideo = useAi && !!deal;
+  const shotsKey = perVideo ? videoShotsKey(planId, market, index, post.hook, deal) : "";
+  const generated = perVideo ? await getVideoShots(shotsKey).catch(() => ({ shots: [] as VideoShot[], state: undefined })) : undefined;
+  const ai = perVideo ? (generated?.shots ?? []).filter((s) => s.src && s.duration >= 3.8)
+    : useAi ? [...new Map((song.aiShots ?? []).filter((s) => s.src && s.duration >= 3.8).map((s) => [s.src, s])).values()] : [];
   // Smooth ad-style shots of the brand's product, made once per product photo; videos pick them up when ready.
   const product = await getProductShots(deal).catch(() => ({ shots: [] as { src: string; duration: number }[], state: undefined }));
   if (!product.shots.length && product.state?.state !== "running") void startProductShots(deal).catch(() => {});
-  const source = `lines4:${ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
+  const source = `lines4:${perVideo ? `0:g${ai.length}` : ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
   const build = async () => {
     if (!song.video && (!direction || direction.background === "gradient")) throw new UserError(FOOTAGE_REQUIRED);
     let pools: Clip[][] = [];
@@ -310,8 +317,13 @@ export async function videoForPost(owner: string, planId: string, market: string
     }
     // A shot per lyric line in this video's section.
     let linePools: Record<string, Clip[]> = {};
+    if (perVideo && ai.length < 2) {
+      if (generated?.state?.state !== "running")
+        await startVideoShots({ key: shotsKey, song: { title: song.title, artist: song.artist, lyrics: song.lyrics }, hook: post.hook, deal: deal!, grade: direction?.grade, notes: plan.brief?.footageNotes });
+      throw new UserError(GENERATING);
+    }
     if (useAi) {
-      if (ai.length < MIN_AI_SHOTS) {
+      if (!perVideo && ai.length < MIN_AI_SHOTS) {
         if (song.aiShots?.length || song.aiShotsState?.state === "failed")
           throw new UserError("The AI footage is incomplete. Regenerate it in Songs or choose a different footage source.");
         if (!aiShotsConfigured()) throw new UserError("AI footage is unavailable. Choose stock footage or your own clips.");

@@ -14,6 +14,7 @@ import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
 import { campaignPostDate, createPlan, getPlan, listPlans, OfferRequired, restylePlan, updatePlan, UserError, type CampaignWindow } from "./store.js";
 import { getProductShots } from "./productshots.js";
+import { planShotsState, videoShotsKey } from "./videoshots.js";
 import { CLIP_DIR, footageConfigured, isClipName } from "./footage.js";
 import { fetchAudio, LinkError, parseLink, spotifyMeta } from "./link.js";
 import { addLyrics } from "./lyrics.js";
@@ -427,7 +428,11 @@ app.get("/videos", async (c) => {
   const owner = c.get("user").sub, planId = c.req.query("planId");
   const plan = planId ? await getPlan(owner, planId).catch(() => null) : null;
   const product = plan?.offerAccepted ? await getProductShots(plan.deal).catch(() => null) : null;
+  const deal = plan?.offerAccepted && plan.direction?.background === "ai" ? plan.deal : undefined;
+  const keys = deal ? plan!.markets.flatMap((m) => m.posts.flatMap((p, i) => ((p as { removed?: boolean }).removed ? [] : [videoShotsKey(plan!.planId, m.market, i, p.hook, deal)]))) : [];
+  const generating = await planShotsState(keys).catch(() => null);
   return c.json({
+    generating,
     videos: (await listVideos(owner, planId)).map((v) => present(v!)),
     voiceoverEnabled: voiceoverEnabled(),
     productShots: product?.state ? { ...product.state, ready: product.shots.length } : null,

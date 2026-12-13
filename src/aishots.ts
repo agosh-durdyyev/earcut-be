@@ -48,7 +48,7 @@ const GRADE: Record<string, string> = {
   bw: "high contrast black and white, deep shadows",
 };
 
-function prompt(shot: z.infer<typeof Plan>["shots"][number], world: string, grade: string) {
+export function shotPrompt(shot: z.infer<typeof Plan>["shots"][number], world: string, grade: string) {
   return [
     `${shot.subject}, ${shot.action}.`,
     `Camera: ${shot.camera}, ${shot.lens}.`,
@@ -58,6 +58,15 @@ function prompt(shot: z.infer<typeof Plan>["shots"][number], world: string, grad
   ].join(" ");
 }
 const NEGATIVE = "text, captions, subtitles, logos, watermark, famous person, celebrity, face looking at camera, distorted hands, extra limbs, blurry, low quality, cartoon";
+
+// One Veo text-to-video clip, saved locally and checked to be a complete vertical HD video.
+export async function generateClip(p: string) {
+  const r = await fal.subscribe(MODEL_ID, { input: { prompt: p, negative_prompt: NEGATIVE, aspect_ratio: "9:16", duration: `${SHOT_SECONDS}s`, resolution: "720p", generate_audio: false } });
+  const url = (r.data as { video?: { url?: string } }).video?.url;
+  if (!url) throw new Error("no video returned");
+  const [local] = await localizeFootage([{ src: url }]);
+  return { src: local.src, duration: await checkAiShot(local.src) };
+}
 
 async function setState(songId: string, state: AiShotsState, shots?: AiShot[]) {
   await db()`update songs set analysis = analysis || ${db().json({ aiShotsState: state, ...(shots ? { aiShots: shots } : {}) } as never)} where id = ${songId}`;
@@ -124,13 +133,9 @@ async function generateAiShots(song: ShotSong, opts: ShotOptions, total: number,
     let done = 0;
     if (plan.shots.length < total) throw new Error("the shot list is incomplete");
     const results = await Promise.all(plan.shots.slice(0, total).map(async (s): Promise<AiShot | null> => {
-      const p = prompt(s, plan.world, grade);
+      const p = shotPrompt(s, plan.world, grade);
       try {
-        const r = await fal.subscribe(MODEL_ID, { input: { prompt: p, negative_prompt: NEGATIVE, aspect_ratio: "9:16", duration: `${SHOT_SECONDS}s`, resolution: "720p", generate_audio: false } });
-        const url = (r.data as { video?: { url?: string } }).video?.url;
-        if (!url) throw new Error("no video returned");
-        const [local] = await localizeFootage([{ src: url }]);
-        return { src: local.src, duration: await checkAiShot(local.src), line: s.line.trim() || undefined, prompt: p };
+        return { ...await generateClip(p), line: s.line.trim() || undefined, prompt: p };
       } catch (err) {
         console.warn("ai shot failed:", (err as Error).message);
         return null;

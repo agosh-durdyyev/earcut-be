@@ -113,6 +113,13 @@ export async function migrate() {
       updated_at timestamptz not null default now()
     )`;
   await sql`
+    create table if not exists video_shots (
+      key text primary key,                   -- one paid-partnership video: plan, post, opening line and deal
+      state jsonb,
+      shots jsonb not null default '[]',
+      updated_at timestamptz not null default now()
+    )`;
+  await sql`
     create table if not exists product_shots (
       key text primary key,                   -- hash of the deal's product photo, product and brand
       state jsonb,
