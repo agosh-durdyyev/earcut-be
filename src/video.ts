@@ -102,8 +102,24 @@ function cutFootage(pools: Clip[][], points: number[], rnd: () => number, openin
     let clip = pool[Math.floor(rnd() * pool.length)];
     if (cuts.at(-1)?.clip.id === clip.id) clip = pool[(pool.indexOf(clip) + 1) % pool.length];
     const span = points[i + 1] - points[i];
-    const offset = Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100;
-    cuts.push({ src: clip.src, from: points[i], to: points[i + 1], offset, clip });
+    // A cut must not outlast its clip: the video plays once, so the tail would freeze on the last frame.
+    const fits = (c: Clip) => c.duration >= span + 0.1;
+    if (!fits(clip)) clip = pool.find(fits) ?? pools.flat().find(fits) ?? clip;
+    if (fits(clip)) {
+      const offset = Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100;
+      cuts.push({ src: clip.src, from: points[i], to: points[i + 1], offset, clip });
+      continue;
+    }
+    // Every clip is shorter than this cut (slow song, short clips): cover it with consecutive pieces instead.
+    const all = pools.length ? pools.flat() : opening;
+    let at = points[i], used = clip;
+    for (let guard = 0; at < points[i + 1] - 0.01 && guard < 12; guard++) {
+      const piece = Math.min(points[i + 1] - at, Math.max(0.3, used.duration - 0.1));
+      cuts.push({ src: used.src, from: at, to: at + piece, offset: 0, clip: used });
+      at += piece;
+      used = all.find((c) => c.id !== used.id && c.duration >= Math.min(points[i + 1] - at, 1)) ?? all.find((c) => c.id !== used.id) ?? used;
+    }
+    if (cuts.at(-1)!.to < points[i + 1]) cuts.at(-1)!.to = points[i + 1];
   }
   return cuts;
 }
@@ -165,6 +181,7 @@ export function buildSpec(song: SongRow, post: PostIn, seed: string, direction?:
         if (!pool?.length) continue;
         const clip = pool[Math.floor(rnd() * pool.length)];
         const span = cut.to - cut.from;
+        if (clip.duration < span + 0.1) continue; // keep the cut's own clip rather than freeze on a short one
         Object.assign(cut, { clip, src: clip.src, offset: Math.round(rnd() * Math.max(0, clip.duration - span - 0.5) * 100) / 100 });
       }
       footage = cuts.map(({ clip: _clip, ...cut }) => cut);
