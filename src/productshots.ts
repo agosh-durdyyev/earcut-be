@@ -30,7 +30,7 @@ function prompt(deal: Deal, move: string) {
   ].join(" ");
 }
 
-export const productKey = (d: Deal) => createHash("sha1").update(JSON.stringify([d.image, d.product, d.brand, 2])).digest("hex").slice(0, 16);
+export const productKey = (d: Deal) => createHash("sha1").update(JSON.stringify([d.image, d.product, d.brand, 3])).digest("hex").slice(0, 16);
 
 export async function getProductShots(deal?: Deal): Promise<{ state?: ProductShotsState; shots: ProductShot[] }> {
   if (!deal?.image) return { shots: [] };
