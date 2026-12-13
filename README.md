@@ -61,8 +61,8 @@ We let the product change during the build instead of locking it at the start. E
 
 ## 4. How we split the work
 
-- **Agageldi:** product direction, the backend, the Studio, the pitch deck, deploys and the final merges.
-- **Meylis:** the landing site's interactive pieces (voice waveform, liquid pointer, waveform footer with the Earcut wordmark), the `/links` team page, the theme shared between both sites, and a video-engine fix for footage that froze.
+- **Meylis:** most of the design and many of the best ideas. Meylis shaped how Earcut looks and feels. In code, that includes the landing site's interactive pieces (voice waveform, liquid pointer, waveform footer with the Earcut wordmark), the `/links` team page, the theme shared between both sites, and a video-engine fix for footage that froze. Much of the design and idea work happened in conversation and in review, so it shows up in the product more than in the commit count.
+- **Agageldi:** building the product with the AI agents (the backend, the Studio, the video engine), the pitch deck, deploys and the final merges.
 - Each of us worked on our own branch and deployed our own part. On the morning of 13 Dec we brought everything together through pull requests, one per repo. Where both of us had changed the same code, the merge kept both changes. For example, the theme now comes from a link parameter, the saved choice or a shared cookie, in that order.
 
 ## 5. How we used AI tools
