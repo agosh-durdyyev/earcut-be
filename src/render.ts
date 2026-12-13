@@ -74,7 +74,7 @@ async function renderOne(id: string) {
   try {
     await renderMedia({
       composition, serveUrl: SERVE_URL, codec: "h264", outputLocation: temporary, inputProps,
-      concurrency: CONCURRENCY, timeoutInMilliseconds: 120_000, crf: 20, audioCodec: "aac",
+      concurrency: CONCURRENCY, timeoutInMilliseconds: 120_000, crf: 18, audioCodec: "aac",
       chromiumOptions: { gl: "swangle" },
       onProgress: ({ progress: p }) => progress.set(id, Math.round(p * 100)),
     });

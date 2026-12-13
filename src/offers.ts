@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { TransactionSql } from "postgres";
+import { signedLink } from "./media.js";
+import { validateOfferTerms } from "./offerValidation.js";
 import { db } from "./db.js";
 import { DealSchema } from "./deal.js";
 import { UserError } from "./store.js";
@@ -37,8 +39,10 @@ export async function listOffers(userId: string) {
        or exists (select 1 from applications a where a.offer_id = o.id and a.artist_id = ${userId})
     order by o.created_at desc limit 200`) as Row[];
   const ids = rows.map((r) => r.id);
-  const apps = ids.length ? await db()`select a.*, s.title as song_title from applications a
+  const apps = ids.length ? await db()`select a.*, s.title as song_title, s.id as song_id, p.data->'markets' as markets,
+      k.source_url, k.style->'details' as artist_details from applications a
       left join plans p on p.id = a.plan_id left join songs s on s.id = p.song_id
+      left join lateral (select source_url, style from brand_kits where owner_id = a.artist_id and lower(artist) = lower(s.artist) order by updated_at desc limit 1) k on true
     where a.offer_id in ${db()(ids)} order by a.created_at` : [];
   return rows.map((r) => {
     const mine = r.owner_id === userId;
@@ -52,7 +56,12 @@ export async function listOffers(userId: string) {
       invoice: r.status === "accepted" && (mine || r.accepted_by === userId),
       campaign: r.campaign ?? null, artistPaidAt: r.artist_paid_at ?? null,
       myApplication: myApp ? { status: myApp.status, note: myApp.note } : null,
-      applications: mine ? apps.filter((a) => a.offer_id === r.id).map((a) => ({ applicationId: a.id, artistId: a.artist_id, artistName: a.artist_name, songTitle: a.song_title, note: a.note, status: a.status })) : [],
+      applications: mine ? apps.filter((a) => a.offer_id === r.id).map((a) => ({ applicationId: a.id, artistId: a.artist_id, artistName: a.artist_name, songTitle: a.song_title, evidence: {
+        genre: a.artist_details?.genre, bio: a.artist_details?.bio, audience: a.artist_details?.audience,
+        site: a.source_url, socials: a.artist_details?.socialLinks,
+        markets: Array.isArray(a.markets) ? a.markets.map((m: { name?: string; market?: string }) => m.name ?? m.market).filter(Boolean) : [],
+        audioUrl: a.song_id ? signedLink("audio", a.song_id, 3600) : undefined,
+      }, note: a.note, status: a.status })) : [],
       createdAt: r.created_at,
     };
   });
@@ -65,6 +74,7 @@ export async function createOffer(owner: string, input: { deal?: unknown; detail
   if (!details.success) throw new UserError("offer details: " + details.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
   const amount = input.amount === undefined || input.amount === "" || input.amount === null ? null : Number(input.amount);
   if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 1e7)) throw new UserError("amount must be a number");
+  validateOfferTerms(details.data.deadline, amount);
   const currency = typeof input.currency === "string" && /^[A-Z]{3}$/.test(input.currency) ? input.currency : "EUR";
   let target: string | null = null;
   if (typeof input.targetUser === "string" && input.targetUser) {

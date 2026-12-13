@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 import { db } from "./db.js";
 import type { Shot } from "./look.js";
+import { validateGeneratedMedia } from "./generated-media.js";
 
 // Stock footage, searched per shot of the creative direction. Providers: Pixabay (PIXABAY_API_KEY) or
 // Pexels (PEXELS_API_KEY); both licenses are free and need no attribution, but we credit authors in the pack.
@@ -124,6 +125,15 @@ export function cachedClipFile(src: string) {
   const prefix = `${PUBLIC_URL}/media/clip/`;
   const name = src.startsWith(prefix) ? src.slice(prefix.length) : "";
   return isClipName(name) ? join(CLIP_DIR, name) : undefined;
+}
+
+export async function inspectGeneratedFootage(src: string) {
+  const prefix = `${PUBLIC_URL}/media/clip/`;
+  const name = src.startsWith(prefix) ? src.slice(prefix.length) : "";
+  if (!isClipName(name)) throw new Error("generated shot could not be saved locally");
+  const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",
+    "stream=width,height,codec_name,duration:format=duration", "-of", "json", join(CLIP_DIR, name)], { timeout: 15_000 });
+  return validateGeneratedMedia(JSON.parse(stdout));
 }
 const downloads = new Map<string, Promise<void>>();
 
