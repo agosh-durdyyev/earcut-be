@@ -24,7 +24,12 @@ Earcut connects brands and artists. A brand posts an offer. An artist applies wi
 - **Bands are covered.** An artist profile can list band members with fee shares that must add up to 100%. There's one payee, and the invoice shows the split. Invoice text is adjusted so Romanian letters (ă, ș, ț) don't break the PDF.
 - **A liquid pointer drawn as vectors.** On earcut.com, the cursor's ink outline is traced from an invisible density field, so its edges stay sharp at any size.
 - **A demo with no copyrighted music.** The piano pieces in the live pitch demo (Bach and Satie) were rendered by us from public-domain scores published in 1866 and 1888. The other tracks are synthesized, and their sources are documented.
-- **Speed.** We wrote about 9,000 lines of TypeScript (4,000 backend, 3,300 Studio, 1,600 landing site) across 174 commits in about 23 hours. Railway recorded 59 backend deploys in a single day, and the product went through 5 pivots while staying live.
+- **Speed.** We wrote about 9,000 lines of TypeScript (4,000 backend, 3,300 Studio, 1,600 landing site) across 244 commits in about 23 hours. Railway recorded 59 backend deploys in a single day, and the product went through 5 pivots while staying live.
+- **Realistic ads with Higgsfield.** Each brand deal gets a 15 s vertical ad: Higgsfield (Seedance 2.5) shots of a fictional lead, written from the brief and the deal's terms (helmet on a scooter, can in hand, no logos), cut on the song's hook and ending on the brand's real product photo with the paid-partnership label.
+
+## Built with
+
+Claude Opus 5.5 (Anthropic API) · Claude Code · Higgsfield (Seedance 2.5) · ElevenLabs · Remotion · React 19 · Vite · Tailwind · Hono · TypeScript · PostgreSQL · Vercel · Railway · Google sign-in · Telegram bot
 
 ## Architecture at a glance
 
@@ -87,11 +92,12 @@ All times are 12 Dec unless marked. They come from the git history of the three 
 | 20:15–20:35 | The landing site was rewritten brand-offer-first, with an animated Studio walkthrough in the hero. |
 | 20:42 | Meylis added the `/links` team page. |
 | 13 Dec ~08:50 | AI shots moved to Higgsfield (Seedance 2.5); Veo via fal stays as the fallback. Applying to an offer now takes just a song. |
+| 13 Dec 08:50–09:40 | The demo centres on The Motans ("Versus"): an Artist page with photos and the band's website, five accepted brand deals with their terms open, and 15 s Higgsfield ads for Fizz & Co, Ride and Nordwind. The built-in template video generator was removed: ads are made with Higgsfield only. |
 | 13 Dec 05:29–05:48 | Meylis fixed cuts that outran their footage clip (the video froze on the last frame), and made the theme carry across earcut.com and app.earcut.com. |
 | 13 Dec ~06:00 | Integration: we merged every working branch into `main` through pull requests, resolved the conflicts, deployed the backend and saved all unfinished work to branches. |
 | 13 Dec ~06:45 | Romanian only: we dropped the English market to focus on Romania first. We added PLATFORM.md, agent skills and an interactive, code-grounded architecture diagram at earcut.com/architecture. |
 
-**Totals:** 174 commits across the three repos (62 backend, 63 Studio, 49 landing site), on 13 branches.
+**Totals:** 244 commits across the three repos (90 backend, 97 Studio, 57 landing site).
 
 ## 3. How the idea changed
 
@@ -157,6 +163,7 @@ These are on branches, not live:
 
 Not built yet:
 
+- In the live demo, the Higgsfield ads were generated ahead of time and play behind the progress screen, because one shot takes 2–3 minutes. The Pocket Studio and Lumen ads aren't made yet (we ran out of Higgsfield credit).
 - Prompts written by the artist to steer the videos.
 - Offers for creators who aren't musicians (they get a waitlist today).
 
