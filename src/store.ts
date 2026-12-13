@@ -48,7 +48,7 @@ export async function listPlans(owner: string) {
       exists (select 1 from offers o where o.plan_id = plans.id and o.accepted_by = plans.owner_id and o.status = 'accepted') as offer_accepted,
       (select coalesce(jsonb_agg(m->'market'), '[]') from jsonb_array_elements(data->'markets') m) as markets, created_at
     from plans where owner_id = ${owner} order by created_at desc limit 100`;
-  return rows.map((r) => ({ planId: r.id as string, songId: r.song_id, song: { artist: r.artist, title: r.title }, markets: r.markets as string[], releaseDate: r.release_date ?? undefined, createdAt: r.created_at, offerAccepted: r.offer_accepted as boolean }));
+  return rows.map((r) => ({ planId: r.id as string, songId: r.song_id, song: { artist: r.artist, title: r.title }, markets: (r.markets as string[]).filter((m) => m in MARKETS), releaseDate: r.release_date ?? undefined, createdAt: r.created_at, offerAccepted: r.offer_accepted as boolean }));
 }
 
 export async function getPlan(owner: string, planId: string) {
