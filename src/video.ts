@@ -358,7 +358,9 @@ export async function videoForPost(owner: string, planId: string, market: string
   if (!v) return v;
   // A moved hook (new audio window) or a new look rebuilds the video; text-only plan edits do too.
   const sameHook = Math.abs(v.spec.song.start - song.hook.start) < 0.01 && Math.abs(v.spec.song.end - Math.min(song.hook.end, song.durationSec)) < 0.01;
-  const sameSource = v.spec.source?.visuals === source || v.spec.source?.visuals === source.replace(/^lines4:/, "lines3:");
+  // Footage a teammate applied by hand (uploaded AI footage) is kept: new product shots never replace it.
+  const handFootage = !!(v.spec.source as { aiFootage?: boolean } | undefined)?.aiFootage;
+  const sameSource = handFootage || v.spec.source?.visuals === source || v.spec.source?.visuals === source.replace(/^lines4:/, "lines3:");
   const samePost = matchesPost(v.spec, post) && v.spec.source?.look === direction?.id && sameHook && sameSource && await hasUsableFootage(v.spec);
   if (samePost && (!palette || palette.every((color, i) => color === v.spec.brandPalette?.[i]))) return v;
   // Changing only the palette keeps edited text, scenes, and narration intact.
