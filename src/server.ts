@@ -134,7 +134,7 @@ app.post("/auth/demo", async (c) => {
     knownUsers.add(result.user.sub);
     await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
-    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); await demoMotansOnly(result.user.sub); }
+    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); await demoMotansOnly(result.user.sub); await demoMotansDeals(result.user.sub); }
     await seedDemoProfile(result.user.sub, role);
     return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
@@ -781,14 +781,6 @@ const DEMO_OFFERS: DemoOffer[] = [
     notes: "Phone is shipped to you and is yours to keep. Drafts 48 h before posting; 2 rounds of changes. Exclusivity: no other phone brand for 90 days. 30% on acceptance, 70% within 30 days after the last post.",
   },
   {
-    deal: { brand: "Velour", product: "Glow lipstick, Coral 07", brief: "Getting ready before a show: the dressing room, the mirror, the last touch before you walk on stage. Coral 07 is the confidence moment.", cta: "Find your glow at Velour.ro" },
-    amount: 900, days: 16, deliverables: 4, contact: ["Sara Iliescu", "Marketing manager"],
-    dos: "Apply the lipstick on camera in at least 2 videos\nNatural light or the dressing-room mirror lights\nClose-up of the colour on the lips, held for 2 seconds\nTag @velour.ro, #ad, and mention the shade Coral 07\nPaid-partnership label on",
-    donts: "No skin-smoothing, beauty or colour filters on the lips (advertising rules)\nNo before/after comparisons\nNo claims we haven't approved (\"24-hour wear\", \"vegan\")\nNo other cosmetics brands visible\nNo one under 18",
-    usage: "Organic for 30 days; reshare on @velour.ro with credit for 90 days",
-    notes: "We send 2 lipsticks before the shoot. Drafts 48 h before posting; 1 round of changes. No exclusivity. Payment within 14 days of the last post.",
-  },
-  {
     deal: { brand: "Sunline Festival", product: "Summer 2027 festival pass", brief: "Early-bird passes for Sunline 2027 go on sale this month. Make people feel the festival before it happens: crowds, sunsets, your song as the soundtrack of the summer.", cta: "Early-bird passes at sunline.ro" },
     amount: 1200, days: 33, deliverables: 5, contact: ["Radu Stan", "Artist relations"],
     dos: "Use the official festival footage pack we share, or your own live footage\nMention early-bird pricing ends 31 January\nLink only to sunline.ro for tickets\nTag @sunlinefest and #ad",
@@ -905,6 +897,29 @@ async function demoMotansOnly(artist: string) {
         where id = ${r.offer} and accepted_by = ${artist}`;
       await tx`delete from applications where offer_id = ${r.offer} and artist_id = ${artist}`;
       await tx`delete from plans where id = ${r.plan} and owner_id = ${artist}`;
+    }
+  });
+}
+
+// One-off, demo account only (13 Dec): no beauty deals for The Motans. The Rouă Skin and Velour bids are deleted
+// (Velour is also gone from DEMO_OFFERS, so it isn't recreated); Ride and Pocket Studio become accepted, paid deals
+// on "Versus" with a male lead. Each step does nothing once done.
+const DEMO_DROP = ["18676fe7-a99d-490d-9955-cd6e0447cd46", "3205f96d-d3cc-4b16-87d2-504b648a0866"];
+const DEMO_AWARD = [{ offer: "397bfcb6-9282-4846-a804-cdb99c4f9fd7", plan: "4d8b67aa-871a-428b-96a5-ae3f5cdcc231" }, { offer: "0e46feee-2a6c-48f8-ba1d-d8c93931077c", plan: "f63c8806-d2c8-442b-942c-17c89d590fff" }];
+async function demoMotansDeals(artist: string) {
+  await db().begin(async (tx) => {
+    await tx`delete from offers where id in ${tx(DEMO_DROP)} and owner_id = ${DEMO_USERS.brand.sub}`;
+    const [u] = await tx`select coalesce(nullif(profile->'artist'->>'name', ''), name) as name from users where id = ${artist}`;
+    for (const a of DEMO_AWARD) {
+      const [plan] = await tx`select id from plans where id = ${a.plan} and owner_id = ${artist}`;
+      const [o] = await tx`select id from offers where id = ${a.offer} and status = 'open' and owner_id = ${DEMO_USERS.brand.sub}`;
+      if (!plan || !o) continue;
+      await tx`insert into applications (id, offer_id, artist_id, artist_name, plan_id, note, status) values (${randomUUID()}, ${a.offer}, ${artist}, ${u?.name ?? "Artist"}, ${a.plan}, '', 'approved')
+        on conflict (offer_id, artist_id) do update set plan_id = excluded.plan_id, status = 'approved'`;
+      await tx`update applications set status = 'rejected' where offer_id = ${a.offer} and artist_id <> ${artist} and status = 'pending'`;
+      await tx`update offers set status = 'accepted', accepted_by = ${artist}, accepted_name = ${u?.name ?? "Artist"}, plan_id = ${a.plan}, accepted_at = now(),
+        invoice_no = nextval('invoice_seq'), artist_paid_at = now() where id = ${a.offer}`;
+      await tx`update plans set data = jsonb_set(data, '{brief}', coalesce(data->'brief', '{}'::jsonb) || '{"protagonist":"man"}'::jsonb) where id = ${a.plan}`;
     }
   });
 }
