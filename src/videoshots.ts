@@ -9,11 +9,13 @@ import type { Deal } from "./deal.js";
 // Billable: 3 shots x 4 s at ~$0.10/s = ~$1.20 per video, once per opening line.
 
 export const SHOTS_PER_VIDEO = 3;
+// Bump to regenerate every video's shots (3 = Higgsfield-style camera moves). 2 reuses the shots already paid for.
+const STYLE_VERSION = Number(process.env.VIDEO_SHOTS_STYLE ?? 2);
 export type VideoShot = { src: string; duration: number; line?: string; prompt: string };
 export type VideoShotsState = { state: "running" | "done" | "failed"; done: number; total: number; error?: string };
 
 export const videoShotsKey = (planId: string, market: string, index: number, hook: string, deal: Deal) =>
-  createHash("sha1").update(JSON.stringify([planId, market, index, hook, deal.brand, deal.product, deal.brief, 3])).digest("hex").slice(0, 20);
+  createHash("sha1").update(JSON.stringify([planId, market, index, hook, deal.brand, deal.product, deal.brief, STYLE_VERSION])).digest("hex").slice(0, 20);
 
 export async function getVideoShots(key: string): Promise<{ state?: VideoShotsState; shots: VideoShot[] }> {
   const [row] = await db()`select state, shots from video_shots where key = ${key}`;
@@ -71,7 +73,7 @@ async function generate({ key, song, hook, deal, grade, notes }: Input, total: n
       try { return { ...await generateClip(p), line: s.line.trim() || undefined, prompt: p }; }
       catch (err) {
         const e = err as Error & { status?: number; body?: unknown };
-        lastError = e.message;
+        lastError = `${e.message} ${JSON.stringify(e.body ?? "")}`;
         console.warn("video shot failed:", e.status ?? "", e.message, JSON.stringify(e.body ?? "").slice(0, 300));
         return null;
       } finally { done++; await save({ state: "running", done, total }); }
