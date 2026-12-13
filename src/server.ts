@@ -1,3 +1,5 @@
+import catalogue, { migrateCatalogue } from "./catalogue.js";
+import { calendarIdeas } from "./calendarIdeas.js";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -7,7 +9,7 @@ import { analyzeSong, lrcLines, lyricsForWindow, timeLyrics, type Analysis } fro
 import { demoProductImage } from "./demoProducts.js";
 import { authConfigured, currentUser, DEMO_USERS, demoSession, signInWithGoogle, type User } from "./auth.js";
 import { getProfiles, profileFor, saveProfile } from "./profile.js";
-import { listThreads, migrateMessages, readThread, sendMessage, unreadCount } from "./messages.js";
+import { listThreads, migrateMessages, readThread, reviewDraft, sendDraft, sendMessage, unreadCount } from "./messages.js";
 import { applyToOffer, closeOffer, createOffer, decide, invoiceData, listOffers, premiumArtists, recordArtistPayment } from "./offers.js";
 import { invoicePdf } from "./invoice.js";
 import { db, migrate, upsertUser, getRole, isRole, setRole } from "./db.js";
@@ -53,6 +55,7 @@ const UPLOADS = join(process.cwd(), "uploads");
 await mkdir(UPLOADS, { recursive: true });
 await migrate();
 await migrateMessages();
+await migrateCatalogue();
 
 type Song = Analysis & { songId: string; file: string; title?: string; artist?: string; createdAt?: string; lyricsFrom?: string; revision?: string };
 const isId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
@@ -154,6 +157,22 @@ app.get("/threads/:offerId/:artistId", async (c) => {
   const artistId = c.req.param("artistId") === "me" ? c.get("user").sub : c.req.param("artistId");
   const t = isId(offerId) && isUserId(artistId) ? await readThread(c.get("user").sub, offerId, artistId) : null;
   return t ? c.json(t) : c.json({ error: "conversation not found" }, 404);
+});
+// POST /threads/:offerId/me/drafts { videoId, note? } (artist)  ·  POST /threads/:offerId/:artistId/drafts/:id/review { decision, note } (brand)
+app.post("/threads/:offerId/:artistId/drafts", async (c) => {
+  const { offerId } = c.req.param();
+  const artistId = c.req.param("artistId") === "me" ? c.get("user").sub : c.req.param("artistId");
+  const b = (await c.req.json().catch(() => ({}))) as { videoId?: unknown; note?: unknown };
+  if (!isId(offerId) || !isUserId(artistId) || typeof b.videoId !== "string" || !isId(b.videoId)) return c.json({ error: "pick a video" }, 400);
+  try { return c.json({ id: await sendDraft(c.get("user").sub, offerId, artistId, b.videoId, typeof b.note === "string" ? b.note : "") }); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
+});
+app.post("/threads/:offerId/:artistId/drafts/:draftId/review", async (c) => {
+  const { offerId, draftId, artistId } = c.req.param();
+  const b = (await c.req.json().catch(() => ({}))) as { decision?: unknown; note?: unknown };
+  if (!isId(offerId) || !isId(draftId) || !isUserId(artistId)) return c.json({ error: "draft not found" }, 404);
+  try { return c.json({ id: await reviewDraft(c.get("user").sub, offerId, artistId, draftId, String(b.decision ?? ""), typeof b.note === "string" ? b.note : "") }); }
+  catch (err) { return c.json({ error: (err as Error).message }, err instanceof UserError ? 400 : 500); }
 });
 app.post("/threads/:offerId/:artistId", async (c) => {
   const { offerId } = c.req.param();
@@ -289,6 +308,7 @@ app.post("/analyze-link", async (c) => {
   }
 });
 
+app.route("/catalogue", catalogue);
 app.get("/songs", async (c) => {
   const rows = await db()`select id, title, artist, analysis->'durationSec' as duration, analysis->'bpm' as bpm, (analysis ? 'video') as has_video, created_at
     from songs where owner_id = ${c.get("user").sub} order by created_at desc limit 100`;
@@ -380,6 +400,18 @@ app.post("/plans/:id/restyle", async (c) => {
 });
 
 app.get("/plans", async (c) => c.json({ plans: await listPlans(c.get("user").sub) }));
+
+app.post("/plan/:id/ideas", async (c) => {
+  const { market, index, platform = "" } = await c.req.json<{ market?: string; index?: number; platform?: string }>().catch(() => null) ?? {};
+  if (typeof index !== "number" || typeof market !== "string" || !Number.isInteger(index) || !["", "instagram", "tiktok", "youtube"].includes(platform))
+    return c.json({ error: "Invalid post" }, 400);
+  try {
+    const result = await calendarIdeas(c.get("user").sub, c.req.param("id"), market, index, platform);
+    return result ? c.json(result) : c.json({ error: "Campaign draft not found" }, 404);
+  } catch {
+    return c.json({ error: "Suggestions are temporarily unavailable" }, 503);
+  }
+});
 
 app.get("/plan/:id", async (c) => {
   const plan = await getPlan(c.get("user").sub, c.req.param("id"));

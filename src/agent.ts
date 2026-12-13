@@ -5,7 +5,7 @@ import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { User } from "./auth.js";
 import { db } from "./db.js";
-import { writeHooks } from "./claude.js";
+import { NO_DASHES, writeHooks } from "./claude.js";
 import { MARKETS, RELEASE_GUIDANCE, TEMPLATES, type MarketCode, type TemplateId } from "./plan.js";
 import { findBrandKit } from "./brand.js";
 import { createPlan, getPlan, isId, listPlans, listSongs, restylePlan, songContext, updatePlan, UserError, POST_STATUSES } from "./store.js";
@@ -72,7 +72,8 @@ You work with artist managers and label teams on paid partnerships and short-for
 - When a request is about "the song" or "the plan", use the selected ones from the context line if given.
 - You can prepare a plan before a deal. A brand offer must be accepted before the Videos tab builds the plan's videos. Point the artist to Offers to accept a direct bid or apply for an open offer. You can change the plan's look with set_look. The artist can upload footage in Clips, and you can set background "clips". The artist renders MP4s in Videos.
 - You never publish or schedule anything on social platforms. Approving a post only changes its status in Earcut.
-- For routine edits, keep replies short. For a strategy request, explain the proposed campaign, the first creative to test and why it fits the artist. The UI shows tool results as cards.`;
+- For routine edits, keep replies short. For a strategy request, explain the proposed campaign, the first creative to test and why it fits the artist. The UI shows tool results as cards.
+${NO_DASHES}`;
 
 async function runTool(user: User, name: string, raw: unknown): Promise<{ ok: boolean; result: unknown }> {
   if (!(name in inputs)) return { ok: false, result: { error: `unknown tool ${name}` } };
