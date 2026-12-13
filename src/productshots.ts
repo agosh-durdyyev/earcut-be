@@ -58,6 +58,7 @@ async function generate(deal: Deal, key: string, total: number) {
   let done = 0;
   try {
     const results = await Promise.all(MOVES.map(async (move): Promise<ProductShot | null> => {
+      let stage = "generate";
       try {
         const r = await fal.subscribe(PRODUCT_MODEL, { input: {
           prompt: prompt(deal, move), negative_prompt: NEGATIVE, image_url: deal.image!, aspect_ratio: "9:16",
@@ -65,10 +66,13 @@ async function generate(deal: Deal, key: string, total: number) {
         } as never });
         const url = (r.data as { video?: { url?: string } }).video?.url;
         if (!url) throw new Error("no video returned");
+        stage = "save";
         const [local] = await localizeFootage([{ src: url }]);
+        stage = "check";
         return { src: local.src, duration: await checkAiShot(local.src) };
       } catch (err) {
-        console.warn("product shot failed:", (err as Error).message);
+        const e = err as Error & { status?: number; body?: unknown };
+        console.warn(`product shot failed at ${stage}:`, e.status ?? "", e.message, JSON.stringify(e.body ?? "").slice(0, 400));
         return null;
       } finally {
         done++;
