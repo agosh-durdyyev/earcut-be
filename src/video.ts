@@ -322,7 +322,7 @@ export async function videoForPost(owner: string, planId: string, market: string
     let linePools: Record<string, Clip[]> = {};
     if (perVideo && ai.length < 2) {
       if (generated?.state?.state !== "running")
-        await startVideoShots({ key: shotsKey, song: { title: song.title, artist: song.artist, lyrics: song.lyrics }, hook: post.hook, deal: deal!, grade: direction?.grade, notes: plan.brief?.footageNotes });
+        await startVideoShots({ key: shotsKey, song: { title: song.title, artist: song.artist, lyrics: song.lyrics }, hook: post.hook, deal: deal!, grade: direction?.grade, notes: plan.brief?.footageNotes, protagonist: plan.brief?.protagonist });
       throw new UserError(GENERATING);
     }
     if (useAi) {

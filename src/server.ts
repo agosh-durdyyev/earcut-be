@@ -134,7 +134,7 @@ app.post("/auth/demo", async (c) => {
     knownUsers.add(result.user.sub);
     await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
-    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); }
+    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); }
     await seedDemoProfile(result.user.sub, role);
     return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
@@ -863,6 +863,21 @@ async function swapDemoSong(artist: string) {
     await tx`delete from songs where id = ${old.id} and owner_id = ${artist}`;
   });
   await Promise.all([old.file, ...files.map((f) => f.file)].filter(Boolean).map((f) => rm(f as string, { force: true })));
+}
+
+// One-off, demo account only (13 Dec): the Fizz & Co deal moves to a plan on "Versus" (The Motans) whose
+// generated videos star a fictional man, and the brand has paid the artist. Does nothing once the old plan is gone.
+const DEMO_FIZZ_MOVE = { offer: "03c27d77-a16d-4ca0-a958-631ec7817549", from: "367c8218-77ef-482a-8cea-bfd179bc57fb", to: "828bab50-0fa9-4ef6-8756-12eb819b4092" };
+async function moveDemoFizzDeal(artist: string) {
+  const { offer, from, to } = DEMO_FIZZ_MOVE;
+  const plans = await db()`select id from plans where id in ${db()([from, to])} and owner_id = ${artist}`;
+  if (plans.length !== 2) return;
+  await db().begin(async (tx) => {
+    await tx`update offers set plan_id = ${to}, artist_paid_at = coalesce(artist_paid_at, now()) where id = ${offer} and plan_id = ${from} and accepted_by = ${artist}`;
+    await tx`update applications set plan_id = ${to} where plan_id = ${from}`;
+    await tx`update plans set data = jsonb_set(data, '{brief}', coalesce(data->'brief', '{}'::jsonb) || '{"protagonist":"man"}'::jsonb) where id = ${to}`;
+    await tx`delete from plans where id = ${from} and owner_id = ${artist}`;
+  });
 }
 
 // The demo brand starts with these offers, open to every artist.

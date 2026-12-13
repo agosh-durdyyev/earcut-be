@@ -61,6 +61,7 @@ export const BriefSchema = z.object({
   aiLabel: z.boolean().default(false).describe("Burn a small 'AI-assisted' tag into the video"),
   lyrics: z.boolean().default(false).describe("Show the lyrics on screen (they still guide shot choice when off)"),
   footageNotes: z.string().max(300).optional().describe("The user's own words about what the visuals should show"),
+  protagonist: z.enum(["woman", "man"]).optional().describe("The fictional lead of generated videos (default: a woman)"),
 });
 export type Brief = z.infer<typeof BriefSchema>;
 

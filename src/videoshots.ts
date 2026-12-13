@@ -36,7 +36,7 @@ export async function planShotsState(keys: string[]) {
   };
 }
 
-type Input = { key: string; song: { title: string; artist: string; lyrics: { text: string }[] }; hook: string; deal: Deal; grade?: string; notes?: string };
+type Input = { key: string; song: { title: string; artist: string; lyrics: { text: string }[] }; hook: string; deal: Deal; grade?: string; notes?: string; protagonist?: "woman" | "man" };
 
 export async function startVideoShots(input: Input) {
   if (!aiShotsConfigured()) return false;
@@ -52,7 +52,7 @@ export async function startVideoShots(input: Input) {
   return true;
 }
 
-async function generate({ key, song, hook, deal, grade, notes }: Input, total: number) {
+async function generate({ key, song, hook, deal, grade, notes, protagonist }: Input, total: number) {
   let done = 0, lastError = "";
   const save = (s: VideoShotsState, shots?: VideoShot[]) => (shots
     ? db()`update video_shots set state = ${db().json(s as never)}, shots = ${db().json(shots as never)}, updated_at = now() where key = ${key}`
@@ -64,7 +64,9 @@ async function generate({ key, song, hook, deal, grade, notes }: Input, total: n
       `Brand brief (the world to film): ${deal.brief}`,
       "Separate product close-ups are added later. People may use or hold the product naturally (a phone at the ear, a serum on the fingertips) when the brief is about using it, but never show brand names, logos or readable labels.",
       "Film it like a viral AI-cinema clip: every shot uses one bold signature camera move (crash zoom in, fast 360 orbit, FPV drone fly-through, whip pan, dolly zoom, snorricam, low-angle push-in, overhead top-down spin, slow-motion reveal). Vary the moves across the shots. Dramatic, high-contrast cinematic light, full-frame vertical, no text anywhere.",
-      "One fictional protagonist ties the video together: a young woman in her late twenties, invented for this video. She must not resemble the artist or any real or famous person. Show her in profile, from behind, in silhouette, or with her face partly hidden; she never looks into the lens.",
+      protagonist === "man"
+        ? "One fictional protagonist ties the video together: a young man around thirty, invented for this video, the band's stand-in. He must not resemble the artist, any band member or any real or famous person. Show him in profile, from behind, in silhouette, or with his face partly hidden; he never looks into the lens."
+        : "One fictional protagonist ties the video together: a young woman in her late twenties, invented for this video. She must not resemble the artist or any real or famous person. Show her in profile, from behind, in silhouette, or with her face partly hidden; she never looks into the lens.",
     ].join("\n");
     const plan = await planShots(song, total, { facts, notes });
     if (plan.shots.length < total) throw new Error("the shot list is incomplete");
