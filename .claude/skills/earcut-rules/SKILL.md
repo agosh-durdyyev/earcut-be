@@ -1,6 +1,6 @@
 ---
 name: earcut-rules
-description: Product rules for any Earcut change — fictional data, music rights, AI and paid-partnership labels, English and Romanian only, allowed footage sources, no event branding. Load before writing copy, demo data, video features or anything public.
+description: Product rules for any Earcut change — fictional data, music rights, AI and paid-partnership labels, Romanian only, allowed footage sources, no event branding. Load before writing copy, demo data, video features or anything public.
 ---
 
 # Earcut product rules
@@ -26,7 +26,7 @@ These are decisions the team already made. Don't reopen them in code or copy.
 - Never other artists' music videos or songs. No logos, intros, title cards or animations from stock.
 
 ## Language and branding
-- **English and Romanian only.** Romanian openings are written natively, not translated.
+- **Romanian only** (since 13 Dec; English was dropped to focus on the first market). Openings are written natively in Romanian, not translated.
 - **No event branding** on the sites, legal pages or READMEs.
 - Every tool and source used goes into `earcut-be/CREDITS.md` and the pitch credits.
 

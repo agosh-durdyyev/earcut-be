@@ -7,6 +7,8 @@
 Earcut connects brands and artists. A brand posts an offer. An artist applies with a released song. Earcut then turns that song into short vertical videos with the product in them, cut on the beat and marked as a paid partnership. The artist posts the videos from their own account.
 
 
+> **See it move:** [earcut.com/architecture](https://earcut.com/architecture) is an interactive diagram of the whole platform. Click a flow (add a song, make videos, render, brand deal, agent, sign up) and watch the data move step by step, with every box linked to the lines of code that do it. The companion doc is [ARCHITECTURE.md](ARCHITECTURE.md).
+>
 > **How the platform works:** [PLATFORM.md](PLATFORM.md) has diagrams of the system, the song-to-video pipeline, the brand-deal flow, the data model and the deploy pipeline, plus an index of all three repos and their agent skills.
 
 ---
@@ -18,7 +20,7 @@ Earcut connects brands and artists. A brand posts an offer. An artist applies wi
 - **AI shots that follow the lyrics.** Claude writes a shot for each lyric line, and Veo renders it. The edit shows that shot while the line is sung. It costs about $1.60 per song, generated once.
 - **Rights are part of the product.** A song is blocked unless it's released and the artist holds the rights. Videos can't be generated until a brand deal is accepted, which keeps both permissions and AI costs under control.
 - **What you preview is what renders.** The Studio preview and the final MP4 come from the same Remotion code. An MP4 takes about 26 s to render, and the render queue picks up where it left off after a restart.
-- **Openings written separately in each language.** Claude writes the Romanian openings in Romanian, not as translations of the English ones.
+- **Openings written natively in Romanian.** Claude writes them in Romanian from the start, not as translations. On the morning of 13 Dec we dropped English to focus on our first market, Romania.
 - **Bands are covered.** An artist profile can list band members with fee shares that must add up to 100%. There's one payee, and the invoice shows the split. Invoice text is adjusted so Romanian letters (ă, ș, ț) don't break the PDF.
 - **A liquid pointer drawn as vectors.** On earcut.com, the cursor's ink outline is traced from an invisible density field, so its edges stay sharp at any size.
 - **A demo with no copyrighted music.** The piano pieces in the live pitch demo (Bach and Satie) were rendered by us from public-domain scores published in 1866 and 1888. The other tracks are synthesized, and their sources are documented.
@@ -86,6 +88,7 @@ All times are 12 Dec unless marked. They come from the git history of the three 
 | 20:42 | Meylis added the `/links` team page. |
 | 13 Dec 05:29–05:48 | Meylis fixed cuts that outran their footage clip (the video froze on the last frame), and made the theme carry across earcut.com and app.earcut.com. |
 | 13 Dec ~06:00 | Integration: we merged every working branch into `main` through pull requests, resolved the conflicts, deployed the backend and saved all unfinished work to branches. |
+| 13 Dec ~06:45 | Romanian only: we dropped the English market to focus on Romania first. We added PLATFORM.md, agent skills and an interactive, code-grounded architecture diagram at earcut.com/architecture. |
 
 **Totals:** 174 commits across the three repos (62 backend, 63 Studio, 49 landing site), on 13 branches.
 
@@ -95,7 +98,7 @@ We let the product change during the build instead of locking it at the start. E
 
 1. **"One MP3 in, a week of videos out"** (11:05): a release-week plan for one song.
 2. **Multi-market release plans** (11:25): localized openings and a calendar per market.
-3. **A general song-to-video tool** (15:35): the per-market plan was too heavy. We kept English and Romanian, and a "Make videos" dialog replaced the release-week plan.
+3. **A general song-to-video tool** (15:35): the per-market plan was too heavy. We kept English and Romanian (later, Romanian only), and a "Make videos" dialog replaced the release-week plan.
 4. **Brand deals** (17:25): videos with a product in them gave the product a business model. Earcut takes a small share of each deal, 10% by default.
 5. **Brand-offer-first** (20:15): the landing page and Studio now open on brand offers. The video engine is how the artist delivers the deal.
 
@@ -115,8 +118,9 @@ We built with AI coding agents and treated them like fast teammates whose work w
 - **We set the direction; the agents did the typing.** Product decisions, copy, what to cut and what to keep were ours. Many commits are reversals we asked for after looking at the result. Examples: no "AI-assisted" badge, lyrics off by default, the artist posts from their own account, no fan accounts.
 - **An LLM as a judge.** A separate model reviewed the agents' work and sense-checked it before we accepted it. It was a second pair of eyes on what the coding agents produced, so mistakes were caught before they shipped.
 - **Agent skills.** We turned our recurring workflows into Claude Code skills, stored in `.claude/skills/` in each repo: product rules, safe backend deploys, VideoSpec changes across both repos, production smoke tests, and shipping each site. Any new agent session loads them and follows the same steps we would. The full list is in [PLATFORM.md](PLATFORM.md#7-agent-skills).
+- **An interactive architecture diagram from a skill.** We used the open-source [architecture-diagram skill](https://github.com/konraddzbik/architecture-diagram-skill) to draw [earcut.com/architecture](https://earcut.com/architecture) from our own code. Every box and step links to the lines that implement it, and the skill's lint checks it.
 - **A handover file** recorded the state of the project: what's live, what's on which branch, the rules and decisions already made. That way every new agent session started from the facts instead of guessing. We rewrote it when the idea changed.
-- **Inside the product,** Claude (Anthropic API, Opus 5.5) runs the Studio agent, writes the openings in each language and writes the shot lists from lyrics. Veo 3.1 Fast renders AI shots, and ElevenLabs does transcription and voiceover.
+- **Inside the product,** Claude (Anthropic API, Opus 5.5) runs the Studio agent, writes the Romanian openings and writes the shot lists from lyrics. Veo 3.1 Fast renders AI shots, and ElevenLabs does transcription and voiceover.
 
 ## 6. Shipping and checking
 

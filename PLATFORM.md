@@ -2,6 +2,8 @@
 
 This one page explains the whole platform. The same file lives in all three repos, so you can start from any of them.
 
+**Interactive diagram:** [earcut.com/architecture](https://earcut.com/architecture). Step through each flow and watch the data move, with every box linked to its code. The text version is [ARCHITECTURE.md](ARCHITECTURE.md).
+
 | Start here | |
 |---|---|
 | **How we worked** (team, timeline, AI workflow) | README of any repo: [earcut-be](https://github.com/agosh-durdyyev/earcut-be#readme) · [earcut-dashboard](https://github.com/agosh-durdyyev/earcut-dashboard#readme) · [earcut-fe](https://github.com/agosh-durdyyev/earcut-fe#readme) |
@@ -71,7 +73,7 @@ sequenceDiagram
   API->>AI: timed lyrics (LRCLIB, else Scribe)
   A->>S: Make videos (look, languages, footage)
   S->>API: create plan
-  API->>AI: openings in EN and RO, shot list per lyric line
+  API->>AI: Romanian openings, shot list per lyric line
   API->>AI: AI shots (Veo, once per song)
   API->>API: build a VideoSpec per video (scenes, layers, beat-snapped cuts)
   S-->>A: live preview from the same spec
