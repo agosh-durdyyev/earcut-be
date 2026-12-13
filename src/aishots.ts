@@ -57,7 +57,7 @@ export function shotPrompt(shot: z.infer<typeof Plan>["shots"][number], world: s
     `Style: ${GRADE[grade] ?? GRADE.film}. Vertical 9:16 framing, subject centred, cinematic, realistic physics, smooth motion, one continuous take.`,
   ].join(" ");
 }
-const NEGATIVE = "text, captions, subtitles, logos, watermark, famous person, celebrity, face looking at camera, distorted hands, extra limbs, blurry, low quality, cartoon";
+const NEGATIVE = "letterbox, black bars, borders, text, captions, subtitles, logos, watermark, famous person, celebrity, face looking at camera, distorted hands, extra limbs, blurry, low quality, cartoon";
 
 // One Veo text-to-video clip, saved locally and checked to be a complete vertical HD video.
 export async function generateClip(p: string) {

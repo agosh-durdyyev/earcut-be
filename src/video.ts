@@ -51,6 +51,7 @@ export type VideoSpec = {
   footage?: FootageCut[]; // background clips on the video timeline, cut on the beat
   credits?: { author: string; page: string }[];
   partner?: { brand: string }; // paid partnership: shown as a tag for the whole video
+  clean?: boolean; // generated videos: footage and music only, no text, cards or logo (the partner tag stays)
   label: "ai_assisted";
   market?: string;
   source?: { hook: string; caption: string; template: string; look?: string; visuals?: string }; // the post (and look) this was built from; a change triggers a new version
@@ -350,7 +351,13 @@ export async function videoForPost(owner: string, planId: string, market: string
       if (body) spec.footage = placeProductShots(spec.footage, product.shots, body.start, body.end);
     }
     if (spec.footage) spec.footage = await localizeFootage(spec.footage);
-    applyDeal(spec, deal);
+    if (perVideo) {
+      // Generated videos are pure footage: no opening line, product card, end card or logo. The "Paid partnership"
+      // tag stays, because the ad label is required; the opening line lives on in the post's caption.
+      for (const sc of spec.scenes) sc.layers = [];
+      spec.partner = { brand: deal.brand };
+      spec.clean = true;
+    } else applyDeal(spec, deal);
     if (spec.source) spec.source.visuals = source;
     if (!await hasUsableFootage(spec)) throw new UserError(FOOTAGE_REQUIRED);
     return palette ? applyBrandPalette(spec, palette) : spec;
