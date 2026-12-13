@@ -6,6 +6,9 @@
 
 Earcut connects brands and artists. A brand posts an offer. An artist applies with a released song. Earcut then turns that song into short vertical videos with the product in them, cut on the beat and marked as a paid partnership. The artist posts the videos from their own account.
 
+
+> **How the platform works:** [PLATFORM.md](PLATFORM.md) has diagrams of the system, the song-to-video pipeline, the brand-deal flow, the data model and the deploy pipeline, plus an index of all three repos and their agent skills.
+
 ---
 
 ## What we're proud of
@@ -20,6 +23,22 @@ Earcut connects brands and artists. A brand posts an offer. An artist applies wi
 - **A liquid pointer drawn as vectors.** On earcut.com, the cursor's ink outline is traced from an invisible density field, so its edges stay sharp at any size.
 - **A demo with no copyrighted music.** The piano pieces in the live pitch demo (Bach and Satie) were rendered by us from public-domain scores published in 1866 and 1888. The other tracks are synthesized, and their sources are documented.
 - **Speed.** We wrote about 9,000 lines of TypeScript (4,000 backend, 3,300 Studio, 1,600 landing site) across 174 commits in about 23 hours. Railway recorded 59 backend deploys in a single day, and the product went through 5 pivots while staying live.
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+  U(["Artists and brands"]) --> FE["earcut.com<br/>earcut-fe"]
+  FE -- "Open Studio" --> DASH["app.earcut.com<br/>earcut-dashboard"]
+  U --> DASH
+  DASH -- "REST + SSE" --> BE["api.earcut.com<br/>earcut-be"]
+  BE --> PG[("PostgreSQL")]
+  BE --> AI["Claude · Veo · ElevenLabs"]
+  BE -- "renders with the Studio's<br/>own Remotion bundle" --> DASH
+  BE --> TG["Telegram<br/>sign-up alerts"]
+```
+
+More diagrams are in [PLATFORM.md](PLATFORM.md).
 
 ## 1. Setup
 
@@ -95,6 +114,7 @@ We built with AI coding agents and treated them like fast teammates whose work w
 - **An idea pool for new features.** New feature ideas went into `ideas.html` first. We weighed them there before building anything, and the features we built started from it. It's published, password-protected, at earcut.com/ideas.
 - **We set the direction; the agents did the typing.** Product decisions, copy, what to cut and what to keep were ours. Many commits are reversals we asked for after looking at the result. Examples: no "AI-assisted" badge, lyrics off by default, the artist posts from their own account, no fan accounts.
 - **An LLM as a judge.** A separate model reviewed the agents' work and sense-checked it before we accepted it. It was a second pair of eyes on what the coding agents produced, so mistakes were caught before they shipped.
+- **Agent skills.** We turned our recurring workflows into Claude Code skills, stored in `.claude/skills/` in each repo: product rules, safe backend deploys, VideoSpec changes across both repos, production smoke tests, and shipping each site. Any new agent session loads them and follows the same steps we would. The full list is in [PLATFORM.md](PLATFORM.md#7-agent-skills).
 - **A handover file** recorded the state of the project: what's live, what's on which branch, the rules and decisions already made. That way every new agent session started from the facts instead of guessing. We rewrote it when the idea changed.
 - **Inside the product,** Claude (Anthropic API, Opus 5.5) runs the Studio agent, writes the openings in each language and writes the shot lists from lyrics. Veo 3.1 Fast renders AI shots, and ElevenLabs does transcription and voiceover.
 
