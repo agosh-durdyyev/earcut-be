@@ -3,6 +3,7 @@
 - Anthropic Claude and Anthropic SDK for opening lines, video plans, creative direction (looks and shot lists), lyric-to-shot planning, AI shot lists, artist brand kits (reading artist websites), brand-deal copy, link metadata, Studio chat and narration scripts.
 - ElevenLabs Flash v2.5 and stock voices for localized narration and speech timings; ElevenLabs Scribe for transcribing sung lyrics with word timings.
 - Google Veo 3.1 Fast via fal.ai for AI-generated b-roll shots (vertical, no audio).
+- Demo product photos: generated with nano-banana (Google) via fal.ai (fictional brands and products).
 - LRCLIB (lrclib.net) for timed lyrics lookup.
 - Remotion and Chrome for interactive previews and MP4 rendering.
 - FFmpeg and ffprobe for song analysis, metadata and media processing.

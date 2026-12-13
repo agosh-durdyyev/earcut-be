@@ -1,5 +1,4 @@
-import { aiShotsConfigured, generateAiShots } from "./aishots.js";
-import { DealSchema, dealContext, type Deal } from "./deal.js";
+import { dealContext, type Deal } from "./deal.js";
 import { db } from "./db.js";
 import { MARKETS, planRelease, type MarketCode, type MarketPlan, type TemplateId } from "./plan.js";
 import { randomUUID } from "node:crypto";
@@ -11,7 +10,13 @@ import { BriefSchema, directLook, restyle, type Brief, type Direction } from "./
 export const isId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 export const POST_STATUSES = ["draft", "approved", "scheduled", "posted"] as const;
 export type PostStatus = (typeof POST_STATUSES)[number];
-export type PlanData = { markets: (MarketPlan & { posts: (MarketPlan["posts"][number] & { status?: PostStatus })[] })[]; errors: unknown[]; releaseDate?: string; brief?: Brief; direction?: Direction; deal?: Deal };
+export const PLATFORMS = ["instagram", "tiktok", "youtube"] as const;
+export const PROMOTIONS = ["organic", "boost"] as const;
+export type Platform = (typeof PLATFORMS)[number];
+export type Promotion = (typeof PROMOTIONS)[number];
+export type CampaignWindow = { start: string; end: string };
+type Schedule = { scheduledDate?: string; platform?: Platform; promotion?: Promotion };
+export type PlanData = { markets: (MarketPlan & { posts: (MarketPlan["posts"][number] & Schedule & { status?: PostStatus })[] })[]; errors: unknown[]; releaseDate?: string; campaign?: CampaignWindow; brief?: Omit<Brief, "background"> & { background: Direction["background"] }; direction?: Direction };
 
 export async function listSongs(owner: string) {
   const rows = await db()`select id, title, artist, analysis->'durationSec' as duration, analysis->'bpm' as bpm, analysis->'hook' as hook, created_at
@@ -40,27 +45,29 @@ function energyNote(a: { durationSec: number; hook: { start: number; end: number
 
 export async function listPlans(owner: string) {
   const rows = await db()`select id, song_id, artist, title, data->'releaseDate' as release_date,
+      exists (select 1 from offers o where o.plan_id = plans.id and o.accepted_by = plans.owner_id and o.status = 'accepted') as offer_accepted,
       (select coalesce(jsonb_agg(m->'market'), '[]') from jsonb_array_elements(data->'markets') m) as markets, created_at
     from plans where owner_id = ${owner} order by created_at desc limit 100`;
-  return rows.map((r) => ({ planId: r.id as string, songId: r.song_id, song: { artist: r.artist, title: r.title }, markets: r.markets as string[], releaseDate: r.release_date ?? undefined, createdAt: r.created_at }));
+  return rows.map((r) => ({ planId: r.id as string, songId: r.song_id, song: { artist: r.artist, title: r.title }, markets: r.markets as string[], releaseDate: r.release_date ?? undefined, createdAt: r.created_at, offerAccepted: r.offer_accepted as boolean }));
 }
 
 export async function getPlan(owner: string, planId: string) {
   if (!isId(planId)) return null;
-  const [r] = await db()`select * from plans where id = ${planId} and owner_id = ${owner}`;
+  const [r] = await db()`select p.*, accepted.id as offer_id, accepted.deal
+    from plans p left join lateral (
+      select o.id, o.deal from offers o where o.plan_id = p.id and o.accepted_by = p.owner_id and o.status = 'accepted'
+      order by o.accepted_at desc nulls last, o.created_at desc, o.id limit 1
+    ) accepted on true where p.id = ${planId} and p.owner_id = ${owner}`;
   if (!r) return null;
   const data = r.data as PlanData;
   for (const m of data.markets) for (const p of m.posts) p.status ??= "draft";
-  return { planId: r.id as string, songId: (r.song_id as string | null) ?? undefined, song: { artist: r.artist as string, title: r.title as string }, createdAt: r.created_at, ...data };
+  return { planId: r.id as string, songId: (r.song_id as string | null) ?? undefined, song: { artist: r.artist as string, title: r.title as string }, createdAt: r.created_at, ...data, offerAccepted: !!r.offer_id, deal: (r.deal as Deal | null) ?? undefined };
 }
 
-export async function createPlan(owner: string, req: { songId?: string; artist?: string; title?: string; genre?: string; markets: MarketCode[]; templates?: TemplateId[]; postsPerMarket?: number; releaseDate?: string; brief?: unknown; deal?: unknown }) {
+export async function createPlan(owner: string, req: { songId?: string; artist?: string; title?: string; genre?: string; markets: MarketCode[]; templates?: TemplateId[]; postsPerMarket?: number; releaseDate?: string; brief?: unknown }) {
   const parsedBrief = BriefSchema.safeParse(req.brief ?? {});
   if (!parsedBrief.success) throw new UserError("brief: " + parsedBrief.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
   const brief = parsedBrief.data;
-  const parsedDeal = req.deal ? DealSchema.safeParse(req.deal) : null;
-  if (parsedDeal && !parsedDeal.success) throw new UserError("brand deal: " + parsedDeal.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
-  const deal = parsedDeal?.data;
   const song = req.songId ? await songContext(owner, req.songId) : null;
   if (req.songId && !song) throw new UserError("song not found");
   const artist = req.artist ?? song?.artist ?? undefined;
@@ -72,49 +79,77 @@ export async function createPlan(owner: string, req: { songId?: string; artist?:
   const artistContext = artistCampaignContext(kit, title);
   const genre = req.genre || kit?.details.genre;
   const [result, direction] = await Promise.all([
-    planRelease({ artist, title, genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, releaseDate: req.releaseDate, artistContext: [artistContext, deal && dealContext(deal)].filter(Boolean).join("\n\n") || undefined }),
+    planRelease({ artist, title, genre, lyrics: song?.lyrics || undefined, markets, templates: req.templates, postsPerMarket: req.postsPerMarket, releaseDate: req.releaseDate, artistContext }),
     directLook({ title, artist, genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, artistContext }, brief),
   ]);
   if (!result.markets.length) throw new Error("planning failed: " + JSON.stringify(result.errors));
   const planId = randomUUID();
-  const data: PlanData = { ...result, releaseDate: req.releaseDate, brief, direction, deal };
-  // "AI shots" look: generate the song's shot set now (background; videos switch to it when it's ready).
-  if (brief.background === "ai" && song?.songId && aiShotsConfigured()) {
-    const [row] = await db()`select analysis->'aiShots' as shots, analysis->'aiShotsState'->>'state' as st, analysis->'lyrics' as lyrics from songs where id = ${song.songId}`;
-    if (!(row?.shots as unknown[] | null)?.length && row?.st !== "running")
-      void generateAiShots({ songId: song.songId, title, artist, lyrics: (row?.lyrics as { text: string }[] | null) ?? [] }, { count: 4, facts: kit?.facts, grade: direction.grade });
-  }
+  const data: PlanData = { ...result, releaseDate: req.releaseDate, brief, direction };
   for (const m of data.markets) for (const p of m.posts) p.status = "draft";
   await db()`insert into plans (id, owner_id, song_id, artist, title, data) values (${planId}, ${owner}, ${song?.songId ?? null}, ${artist}, ${title}, ${db().json(data as never)})`;
   return (await getPlan(owner, planId))!;
 }
 
 export class UserError extends Error {}
+export class OfferRequired extends UserError {
+  constructor() { super("Video generation unlocks once a brand offer is accepted for this plan."); }
+}
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const isDate = (value: string) => DATE.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
-export type PostPatch = { day?: number; time?: string; hook?: string; caption?: string; status?: PostStatus };
+export function campaignPostDate(window: CampaignWindow, post: { day: number; scheduledDate?: string }) {
+  if (post.scheduledDate) return post.scheduledDate;
+  const start = Date.parse(window.start);
+  const days = (Date.parse(window.end) - start) / 86_400_000;
+  const offset = Math.round(days * Math.max(0, Math.min(9, post.day + 3)) / 9);
+  return new Date(start + offset * 86_400_000).toISOString().slice(0, 10);
+}
+
+export type PostPatch = { day?: number; time?: string; hook?: string; caption?: string; status?: PostStatus; scheduledDate?: string | null; platform?: Platform; promotion?: Promotion };
 
 // Validate and apply edits; returns the updated plan. Throws UserError on bad input.
-export async function updatePlan(owner: string, planId: string, edit: { releaseDate?: string | null; post?: { market: string; index: number; patch: PostPatch } }) {
+export async function updatePlan(owner: string, planId: string, edit: { releaseDate?: string | null; campaign?: CampaignWindow; post?: { market: string; index: number; patch: PostPatch } }) {
   const plan = await getPlan(owner, planId);
   if (!plan) throw new UserError("plan not found");
-  const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, brief: plan.brief, direction: plan.direction, deal: plan.deal };
+  const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, campaign: plan.campaign, brief: plan.brief, direction: plan.direction };
   if (edit.releaseDate !== undefined) {
     if (edit.releaseDate !== null && !DATE.test(edit.releaseDate)) throw new UserError("releaseDate must be YYYY-MM-DD");
     data.releaseDate = edit.releaseDate ?? undefined;
+  }
+  if (edit.campaign !== undefined) {
+    if (!plan.offerAccepted) throw new OfferRequired();
+    const { start, end } = edit.campaign ?? {};
+    if (typeof start !== "string" || typeof end !== "string" || !isDate(start) || !isDate(end) || start > end)
+      throw new UserError("Choose a valid campaign start and end date.");
+    data.campaign = { start, end };
+    for (const market of data.markets) for (const post of market.posts) {
+      if (post.scheduledDate && (post.scheduledDate < start || post.scheduledDate > end)) delete post.scheduledDate;
+    }
   }
   if (edit.post) {
     const m = data.markets.find((x) => x.market === edit.post!.market);
     const p = m?.posts[edit.post.index];
     if (!m || !p) throw new UserError("post not found");
-    const { day, time, hook, caption, status } = edit.post.patch;
+    const { day, time, hook, caption, status, scheduledDate, platform, promotion } = edit.post.patch;
     if (day !== undefined) { if (!Number.isInteger(day) || day < -3 || day > 6) throw new UserError("day must be -3..6"); p.day = day; }
     if (time !== undefined) { if (!HHMM.test(time)) throw new UserError("time must be HH:MM"); p.time = time; }
     if (hook !== undefined) { if (!hook.trim() || hook.length > 200) throw new UserError("hook must be 1-200 characters"); p.hook = hook.trim(); }
     if (caption !== undefined) { if (caption.length > 500) throw new UserError("caption max 500 characters"); p.caption = caption.trim(); }
     if (status !== undefined) { if (!POST_STATUSES.includes(status)) throw new UserError(`status: ${POST_STATUSES.join(", ")}`); p.status = status; }
+    if (scheduledDate !== undefined || platform !== undefined || promotion !== undefined) {
+      if (!plan.offerAccepted) throw new OfferRequired();
+      if (scheduledDate === null) delete p.scheduledDate;
+      else if (scheduledDate !== undefined) {
+        const window = data.campaign;
+        if (typeof scheduledDate !== "string" || !isDate(scheduledDate) || !window || scheduledDate < window.start || scheduledDate > window.end)
+          throw new UserError("Choose a post date within the campaign.");
+        p.scheduledDate = scheduledDate;
+      }
+      if (platform !== undefined) { if (!PLATFORMS.includes(platform)) throw new UserError("Choose a supported platform."); p.platform = platform; }
+      if (promotion !== undefined) { if (!PROMOTIONS.includes(promotion)) throw new UserError("Choose organic or optional boost."); p.promotion = promotion; }
+    }
   }
   await db()`update plans set data = ${db().json(data as never)} where id = ${planId} and owner_id = ${owner}`;
   return (await getPlan(owner, planId))!;
@@ -125,30 +160,17 @@ export async function updatePlan(owner: string, planId: string, edit: { releaseD
 export async function restylePlan(owner: string, planId: string, input: { brief?: unknown; fresh?: boolean }) {
   const plan = await getPlan(owner, planId);
   if (!plan) throw new UserError("plan not found");
-  const parsed = BriefSchema.safeParse(input.brief ?? plan.brief ?? {});
+  const saved = plan.brief?.background === "gradient" ? { ...plan.brief, background: "footage" } : plan.brief;
+  const parsed = BriefSchema.safeParse(input.brief ?? saved ?? {});
   if (!parsed.success) throw new UserError("brief: " + parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
   const brief = parsed.data;
   let direction: Direction;
   if (input.fresh || !plan.direction || brief.footageNotes !== plan.brief?.footageNotes) {
     const song = plan.songId ? await songContext(owner, plan.songId) : null;
     const kit = await findBrandKit(owner, plan.song.artist);
-    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, genre: kit?.details.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, artistContext: artistCampaignContext(kit, plan.song.title) }, brief);
+    const artistContext = [artistCampaignContext(kit, plan.song.title), plan.deal && dealContext(plan.deal)].filter(Boolean).join("\n\n") || undefined;
+    direction = await directLook({ title: plan.song.title, artist: plan.song.artist, genre: kit?.details.genre, bpm: song?.bpm, energy: song?.energy, lyrics: song?.lyrics || undefined, artistContext }, brief);
   } else direction = restyle(plan.direction, brief);
-  const data: PlanData = { markets: plan.markets, errors: plan.errors, releaseDate: plan.releaseDate, brief, direction, deal: plan.deal };
-  await db()`update plans set data = ${db().json(data as never)} where id = ${planId} and owner_id = ${owner}`;
-  return (await getPlan(owner, planId))!;
-}
-
-// Attach, change or remove a plan's brand deal (videos pick it up on their next build).
-export async function setPlanDeal(owner: string, planId: string, input: unknown) {
-  const plan = await getPlan(owner, planId);
-  if (!plan) throw new UserError("plan not found");
-  let deal: Deal | undefined;
-  if (input) {
-    const parsed = DealSchema.safeParse(input);
-    if (!parsed.success) throw new UserError("brand deal: " + parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "));
-    deal = parsed.data;
-  }
-  await db()`update plans set data = ${deal ? db()`jsonb_set(data, '{deal}', ${db().json(deal as never)}, true)` : db()`data - 'deal'`} where id = ${planId} and owner_id = ${owner}`;
+  await db()`update plans set data = data || ${db().json({ brief, direction } as never)} where id = ${planId} and owner_id = ${owner}`;
   return (await getPlan(owner, planId))!;
 }

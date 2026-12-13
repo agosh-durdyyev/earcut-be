@@ -145,12 +145,15 @@ export async function migrate() {
   await sql`create unique index if not exists brand_kits_owner_artist on brand_kits(owner_id, lower(artist))`;
   await sql`alter table users add column if not exists role text not null default 'artist'`; // artist | brand
   await sql`alter table users add column if not exists premium boolean not null default false`;
+  await sql`alter table users add column if not exists profile jsonb not null default '{}'`; // { artist?, brand? } from onboarding (profile.ts)
   await sql`alter table offers add column if not exists details jsonb not null default '{}'`; // deliverables, deadline, dos, donts, usage, notes
   await sql`alter table offers add column if not exists amount numeric`;
   await sql`alter table offers add column if not exists currency text not null default 'EUR'`;
   await sql`alter table offers add column if not exists target_user text references users(id) on delete cascade`; // a bid to one premium artist
   await sql`alter table offers add column if not exists invoice_no int`;
   await sql`alter table offers add column if not exists accepted_at timestamptz`;
+  await sql`alter table offers add column if not exists artist_paid_at timestamptz`;
+  await sql`create index if not exists offers_accepted_plan on offers(plan_id, accepted_by) where status = 'accepted'`;
   await sql`
     create table if not exists applications (
       id uuid primary key,

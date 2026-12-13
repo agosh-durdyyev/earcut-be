@@ -2,8 +2,10 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { fal } from "@fal-ai/client";
 import { z } from "zod";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { db } from "./db.js";
-import { localizeFootage } from "./footage.js";
+import { cachedClipFile, localizeFootage } from "./footage.js";
 
 // AI shots: a small set of generated b-roll shots per song (Google Veo 3.1 Fast on fal), written from the lyrics
 // like a director's shot list. Every video of the song cuts these on the beat; a shot made for a line plays while
@@ -11,6 +13,7 @@ import { localizeFootage } from "./footage.js";
 
 export const MODEL_ID = "fal-ai/veo3.1/fast";
 export const SHOT_SECONDS = 4; // cuts last 1-2 s, so 4 s shots are enough (Veo allows 4/6/8)
+export const MIN_AI_SHOTS = 4;
 export const aiShotsConfigured = () => !!process.env.FAL_KEY?.trim();
 
 export type AiShot = { src: string; duration: number; line?: string; prompt: string };
@@ -77,33 +80,67 @@ export async function planShots(song: { title: string; artist: string; lyrics: {
   return plan;
 }
 
-// Runs in the background; progress lives on the song (analysis.aiShotsState).
-export async function generateAiShots(song: { songId: string; title: string; artist: string; lyrics: { text: string }[]; lrc?: string },
-  opts: { count?: number; grade?: string; notes?: string; facts?: string } = {}) {
-  const total = Math.min(Math.max(opts.count ?? 4, 2), 8);
+type ShotSong = { songId: string; title: string; artist: string; lyrics: { text: string }[] };
+type ShotOptions = { count?: number; grade?: string; notes?: string; facts?: string; replace?: boolean };
+const run = promisify(execFile);
+
+async function checkAiShot(src: string) {
+  const file = cachedClipFile(src);
+  if (!file) throw new Error("couldn't save the generated shot");
+  const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",
+    "stream=codec_name,width,height:format=duration", "-of", "json", file], { timeout: 10_000 });
+  const probe = JSON.parse(stdout) as { streams?: { codec_name: string; width: number; height: number }[]; format?: { duration: string } };
+  const stream = probe.streams?.[0];
+  const duration = Number(probe.format?.duration);
+  if (stream?.codec_name !== "h264" || stream.width < 720 || stream.height <= stream.width || !Number.isFinite(duration) || duration < SHOT_SECONDS - 0.2)
+    throw new Error("generated shot isn't a complete vertical HD video");
+  return duration;
+}
+
+// Claim the song before submitting any work. A batch builds several videos in parallel.
+export async function startAiShots(owner: string, song: ShotSong, opts: ShotOptions = {}) {
+  const total = Math.min(Math.max(Math.trunc(opts.count ?? MIN_AI_SHOTS), MIN_AI_SHOTS), 8);
   const started = new Date().toISOString();
-  await setState(song.songId, { state: "running", done: 0, total, startedAt: started });
+  const sql = db();
+  const state: AiShotsState = { state: "running", done: 0, total, startedAt: started };
+  const [claimed] = await sql`update songs s set analysis = analysis || ${sql.json({ aiShotsState: state } as never)}
+    where s.id = ${song.songId} and s.owner_id = ${owner}
+      and exists (select 1 from plans p join offers o on o.plan_id = p.id and o.accepted_by = p.owner_id
+        where p.song_id = s.id and p.owner_id = s.owner_id and o.status = 'accepted')
+      and (s.analysis->'aiShotsState'->>'state' is distinct from 'running'
+        or (s.analysis->'aiShotsState'->>'startedAt')::timestamptz < now() - interval '15 minutes')
+      and (${opts.replace === true} or (s.analysis #> '{aiShots,0}' is null
+        and s.analysis->'aiShotsState'->>'state' is distinct from 'failed'))
+    returning s.id`;
+  if (!claimed) return false;
+  void generateAiShots(song, opts, total, started);
+  return true;
+}
+
+async function generateAiShots(song: ShotSong, opts: ShotOptions, total: number, started: string) {
   try {
     const plan = await planShots(song, total, opts);
     const grade = opts.grade ?? "film";
-    const shots: AiShot[] = [];
     let done = 0;
-    await Promise.all(plan.shots.slice(0, total).map(async (s) => {
+    if (plan.shots.length < total) throw new Error("the shot list is incomplete");
+    const results = await Promise.all(plan.shots.slice(0, total).map(async (s): Promise<AiShot | null> => {
       const p = prompt(s, plan.world, grade);
       try {
         const r = await fal.subscribe(MODEL_ID, { input: { prompt: p, negative_prompt: NEGATIVE, aspect_ratio: "9:16", duration: `${SHOT_SECONDS}s`, resolution: "720p", generate_audio: false } });
         const url = (r.data as { video?: { url?: string } }).video?.url;
         if (!url) throw new Error("no video returned");
         const [local] = await localizeFootage([{ src: url }]);
-        shots.push({ src: local.src, duration: SHOT_SECONDS, line: s.line.trim() || undefined, prompt: p });
+        return { src: local.src, duration: await checkAiShot(local.src), line: s.line.trim() || undefined, prompt: p };
       } catch (err) {
         console.warn("ai shot failed:", (err as Error).message);
+        return null;
       } finally {
         done++;
         await setState(song.songId, { state: "running", done, total, startedAt: started }).catch(() => {});
       }
     }));
-    if (!shots.length) throw new Error("the video model didn't return any shots");
+    const shots = results.filter((shot): shot is AiShot => shot !== null);
+    if (new Set(shots.map((shot) => shot.src)).size !== total) throw new Error("the full set of usable AI shots wasn't ready");
     await setState(song.songId, { state: "done", done: total, total, startedAt: started }, shots);
   } catch (err) {
     await setState(song.songId, { state: "failed", done: 0, total, error: (err as Error).message.slice(0, 200), startedAt: started }).catch(() => {});

@@ -16,7 +16,7 @@ export const LYRIC_STYLES = ["wipe", "karaoke", "kinetic", "stack"] as const;
 export const GRADES = ["natural", "film", "bw", "teal_orange", "vhs", "dream", "vivid"] as const;
 export const PACES = ["calm", "groove", "frantic"] as const;
 export const TRANSITIONS = ["cut", "flash", "punch", "fade"] as const;
-export const BACKGROUNDS = ["footage", "clips", "ai", "gradient"] as const;
+export const BACKGROUNDS = ["footage", "clips", "ai"] as const;
 export const CAPTIONS = ["clean", "box"] as const;
 
 export type Vibe = (typeof VIBES)[number];
@@ -34,7 +34,7 @@ export type Look = {
 export type Shot = { concept: string; query: string };
 export type Direction = Look & {
   id: string; // hash of everything that shapes the videos; a change makes new versions
-  background: (typeof BACKGROUNDS)[number];
+  background: (typeof BACKGROUNDS)[number] | "gradient"; // legacy plans can still be restyled
   aiLabel?: boolean;
   shots: Shot[];
   rationale: string;

@@ -49,10 +49,10 @@ export async function editSequence(spec: VideoSpec, patch: z.infer<typeof sequen
     if (!cuts || !cut) throw new UserError("no such cut");
     if (!direction?.shots.length) throw new UserError("this plan has no shot list to pick clips from");
     const used = new Set(cuts.map((c) => c.src));
-    const pool = (await footageFor(direction.shots)).flat().filter((c) => !used.has(clipUrl(c.src)) && !used.has(c.src));
+    const span = cut.to - cut.from;
+    const pool = (await footageFor(direction.shots)).flat().filter((c) => c.duration >= span && !used.has(clipUrl(c.src)) && !used.has(c.src));
     if (!pool.length) throw new UserError("no other clips found for this plan's shots");
     const clip = pool[Math.floor(Math.random() * pool.length)];
-    const span = cut.to - cut.from;
     const [local] = await localizeFootage([{ src: clip.src }]);
     cuts[patch.swap] = { ...cut, src: local.src, offset: round(Math.random() * Math.max(0, clip.duration - span - 0.5)) } satisfies FootageCut;
     next.credits = [...(next.credits ?? []).filter((c) => c.page !== clip.page), { author: clip.author, page: clip.page }];

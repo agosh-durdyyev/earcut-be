@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { db } from "./db.js";
-import { getVideo, videoAudioLinks } from "./video.js";
+import { getVideo, requireOfferForVideo, videoAudioLinks } from "./video.js";
 
 // Server-side MP4 rendering with Remotion. The composition is the same bundle the dashboard ships
 // (app.earcut.com/remotion/), so preview and render are pixel-identical.
@@ -22,6 +22,7 @@ export const renderProgress = (id: string) => progress.get(id);
 export async function enqueueRender(owner: string, videoId: string) {
   const v = await getVideo(owner, videoId);
   if (!v) return null;
+  await requireOfferForVideo(owner, v);
   if (v.status === "rendering" || v.status === "queued") return v;
   const [queued] = await db()`update videos set status = 'queued', error = null
     where id = ${videoId} and status not in ('queued','rendering') returning id`;
@@ -59,6 +60,7 @@ async function renderOne(id: string) {
   if (!row) return;
   const v = await getVideo(row.owner_id, id);
   if (!v) return;
+  await requireOfferForVideo(row.owner_id, v);
   await db()`update videos set status = 'rendering' where id = ${id}`;
   progress.set(id, 0);
   const { renderMedia, selectComposition } = await import("@remotion/renderer");
