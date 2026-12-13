@@ -301,7 +301,7 @@ export async function videoForPost(owner: string, planId: string, market: string
     : useAi ? [...new Map((song.aiShots ?? []).filter((s) => s.src && s.duration >= 3.8).map((s) => [s.src, s])).values()] : [];
   // Smooth ad-style shots of the brand's product, made once per product photo; videos pick them up when ready.
   const product = await getProductShots(deal).catch(() => ({ shots: [] as { src: string; duration: number }[], state: undefined }));
-  const source = `lines4:${perVideo ? `0:g${ai.length}` : ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
+  const source = `lines4:${perVideo ? `0:g${ai.length}c` : ai.length}:${product.shots.length ? `p${product.shots.length}:` : ""}${dealKey(deal)}:${showLyrics ? "l" : "n"}`;
   const build = async () => {
     // Only videos that are (re)built use product shots, so start making them here.
     if (!product.shots.length && product.state?.state !== "running") void startProductShots(deal).catch(() => {});
