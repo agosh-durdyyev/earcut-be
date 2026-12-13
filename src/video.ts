@@ -290,7 +290,8 @@ export async function videoForPost(owner: string, planId: string, market: string
   // Lyrics on screen are optional (plans made before the switch keep them).
   const showLyrics = (plan.brief as { lyrics?: boolean } | undefined)?.lyrics ?? true;
   const direction = plan.direction;
-  const useAi = direction?.background === "ai" && !song.video;
+  // Brand deals with AI footage generate every shot, even when the song has a music video.
+  const useAi = direction?.background === "ai" && (!song.video || !!deal);
   // Paid partnerships generate each video's own shots from its opening line; other plans share the song's AI shots.
   const perVideo = useAi && !!deal;
   const shotsKey = perVideo ? videoShotsKey(planId, market, index, post.hook, deal) : "";
@@ -342,7 +343,8 @@ export async function videoForPost(owner: string, planId: string, market: string
       const found = await Promise.all(wanted.map((t) => footageFor([{ concept: t, query: queries[t] } as never]).catch(() => [])));
       linePools = Object.fromEntries(wanted.flatMap((t, i) => (found[i][0]?.length ? [[t, found[i][0]]] : [])));
     }
-    const spec = buildSpec(showLyrics ? song : { ...song, lyrics: [] }, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
+    const base = perVideo ? { ...song, video: undefined } : song;
+    const spec = buildSpec(showLyrics ? base : { ...base, lyrics: [] }, { ...post, market }, `${planId}:${market}:${index}`, direction, pools, opening, linePools);
     if (spec.footage && product.shots.length) {
       const body = spec.scenes.find((sc) => sc.role === "body");
       if (body) spec.footage = placeProductShots(spec.footage, product.shots, body.start, body.end);
