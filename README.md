@@ -10,7 +10,15 @@ Earcut connects brands and artists. A brand posts an offer. An artist applies wi
 
 ## 1. Setup
 
-We split the product into three repositories from the first minute, so each part could be deployed on its own:
+We split the product into three repositories from the first minute, so each part could be deployed on its own. Each has its own address:
+
+- **earcut.com:** the public site (landing page, pitch, team page).
+- **app.earcut.com:** the Studio, a separate dashboard app where artists and brands sign in and work.
+- **api.earcut.com:** the backend that both of them call.
+
+Keeping the dashboard on its own subdomain meant we could redesign the landing site without touching the product, and ship the Studio without touching the landing site.
+
+
 
 | Repo | What it is | Stack | Hosted on |
 |---|---|---|---|
@@ -79,6 +87,7 @@ We built with AI coding agents and treated them like fast teammates whose work w
 ## 6. Shipping and checking
 
 - **Vercel for the frontend, Railway for the backend.** Both frontends deploy to Vercel: the Studio at app.earcut.com and the landing site at earcut.com. The backend deploys to Railway as a Docker image, with its Postgres database and a volume for songs and renders, at api.earcut.com.
+- **CI/CD on Vercel.** Both frontend repos are connected to Vercel through GitHub. Every push to `main` went live on earcut.com or app.earcut.com within seconds, with no manual deploy step. Pushes to any other branch got their own preview URL, so we could check a change before merging it.
 - **Deploy early, deploy often.** Both were live from the first hour. We deployed many times a day; Railway records 59 backend deploys on 12 Dec alone.
 - **Checkpoints before risky changes.** For example, the 14:56 commit "Checkpoint before video engine upgrade".
 - **Branches for anything unfinished.** Campaign flow, profiles and the late catalogue work each lived on their own branch until they were ready.
