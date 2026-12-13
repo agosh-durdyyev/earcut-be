@@ -134,7 +134,7 @@ app.post("/auth/demo", async (c) => {
     knownUsers.add(result.user.sub);
     await setRole(result.user.sub, role);
     if (role === "brand") await seedDemoOffers(result.user.sub);
-    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); await demoMotansOnly(result.user.sub); await demoMotansDeals(result.user.sub); }
+    else { await refreshDemoOffers(DEMO_USERS.brand.sub); await swapDemoSong(result.user.sub); await moveDemoFizzDeal(result.user.sub); await demoMotansOnly(result.user.sub); await demoMotansDeals(result.user.sub); await demoDropPentru(result.user.sub); }
     await seedDemoProfile(result.user.sub, role);
     return c.json({ ...result, user: { ...result.user, role } });
   } catch (err) { return c.json({ error: (err as Error).message }, 503); }
@@ -922,6 +922,24 @@ async function demoMotansDeals(artist: string) {
       await tx`update plans set data = jsonb_set(data, '{brief}', coalesce(data->'brief', '{}'::jsonb) || '{"protagonist":"man"}'::jsonb) where id = ${a.plan}`;
     }
   });
+}
+
+// One-off, demo account only (13 Dec): the demo artist keeps only The Motans. Lumen moves to a "Versus" plan with a
+// male lead, then "Pentru Totdeauna" (another artist's song), its plans and its audio file are removed.
+const DEMO_DROP_SONG = { song: "c017d70b-1e0e-4dde-b3ff-6c8d33d9a4e9", offer: "02d0ca15-76a7-4362-8144-b387b304b7be", from: "ed24b94d-91fb-4782-9859-351867f22a73", to: "012c8503-d855-4180-837e-c2342c9dd8ce" };
+async function demoDropPentru(artist: string) {
+  const { song, offer, from, to } = DEMO_DROP_SONG;
+  const [old] = await db()`select id, file from songs where id = ${song} and owner_id = ${artist}`;
+  const [target] = await db()`select id from plans where id = ${to} and owner_id = ${artist}`;
+  if (!old || !target) return;
+  await db().begin(async (tx) => {
+    await tx`update offers set plan_id = ${to}, artist_paid_at = coalesce(artist_paid_at, now()) where id = ${offer} and plan_id = ${from} and accepted_by = ${artist}`;
+    await tx`update applications set plan_id = ${to} where plan_id = ${from}`;
+    await tx`update plans set data = jsonb_set(data, '{brief}', coalesce(data->'brief', '{}'::jsonb) || '{"protagonist":"man"}'::jsonb) where id = ${to}`;
+    await tx`delete from plans where song_id = ${song} and owner_id = ${artist} and id not in (select plan_id from offers where plan_id is not null)`;
+    await tx`delete from songs where id = ${song} and owner_id = ${artist}`;
+  });
+  if (old.file) await rm(old.file as string, { force: true });
 }
 
 // The demo brand starts with these offers, open to every artist.
