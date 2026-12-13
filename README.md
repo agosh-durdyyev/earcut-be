@@ -8,6 +8,19 @@ Earcut connects brands and artists. A brand posts an offer. An artist applies wi
 
 ---
 
+## What we're proud of
+
+- **Our own beat detection, with no music API.** ffmpeg decodes the song, and our own code finds the tempo, the beat grid and the hook. It catches the classic half-time mistake (hip-hop and ballads read at double speed) and refines tempo and beat timing together, so cuts stay on the beat for a whole song.
+- **An AI agent that edits videos in plain words.** Claude runs the Studio agent with 10 real tools, including `create_plan`, `write_hooks`, `set_look`, `update_post` and `set_campaign_dates`. "Make it darker and faster" actually changes the video.
+- **AI shots that follow the lyrics.** Claude writes a shot for each lyric line, and Veo renders it. The edit shows that shot while the line is sung. It costs about $1.60 per song, generated once.
+- **Rights are part of the product.** A song is blocked unless it's released and the artist holds the rights. Videos can't be generated until a brand deal is accepted, which keeps both permissions and AI costs under control.
+- **What you preview is what renders.** The Studio preview and the final MP4 come from the same Remotion code. An MP4 takes about 26 s to render, and the render queue picks up where it left off after a restart.
+- **Openings written separately in each language.** Claude writes the Romanian openings in Romanian, not as translations of the English ones.
+- **Bands are covered.** An artist profile can list band members with fee shares that must add up to 100%. There's one payee, and the invoice shows the split. Invoice text is adjusted so Romanian letters (ă, ș, ț) don't break the PDF.
+- **A liquid pointer drawn as vectors.** On earcut.com, the cursor's ink outline is traced from an invisible density field, so its edges stay sharp at any size.
+- **A demo with no copyrighted music.** The piano pieces in the live pitch demo (Bach and Satie) were rendered by us from public-domain scores published in 1866 and 1888. The other tracks are synthesized, and their sources are documented.
+- **Speed.** We wrote about 9,000 lines of TypeScript (4,000 backend, 3,300 Studio, 1,600 landing site) across 174 commits in about 23 hours. Railway recorded 59 backend deploys in a single day, and the product went through 5 pivots while staying live.
+
 ## 1. Setup
 
 We split the product into three repositories from the first minute, so each part could be deployed on its own. Each has its own address:
