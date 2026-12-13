@@ -1,6 +1,7 @@
 import { timeLyrics } from "./analyze.js";
 import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db.js";
+import { MARKETS } from "./plan.js";
 import { getPlan, isId, OfferRequired, UserError } from "./store.js";
 import { aiShotsConfigured, MIN_AI_SHOTS, startAiShots, type AiShotsState } from "./aishots.js";
 import { signedLink } from "./media.js";
@@ -389,7 +390,7 @@ export async function listVideos(owner: string, planId?: string) {
   const rows = planId && isId(planId)
     ? await db()`select v.id from videos v where owner_id = ${owner} and plan_id = ${planId} order by created_at`
     : await db()`select v.id from videos v where owner_id = ${owner} order by created_at desc limit 60`;
-  return (await Promise.all(rows.map((r) => getVideo(owner, r.id)))).filter(Boolean);
+  return (await Promise.all(rows.map((r) => getVideo(owner, r.id)))).filter((v) => v && v.market in MARKETS);
 }
 
 export function videoAudioLinks(spec: VideoSpec, ttlSec = 6 * 3600, base?: string) {

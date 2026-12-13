@@ -60,6 +60,8 @@ export async function getPlan(owner: string, planId: string) {
     ) accepted on true where p.id = ${planId} and p.owner_id = ${owner}`;
   if (!r) return null;
   const data = r.data as PlanData;
+  // Earcut makes Romanian videos only: older plans may still hold English posts, which are left out.
+  data.markets = data.markets.filter((m) => m.market in MARKETS);
   for (const m of data.markets) for (const p of m.posts) p.status ??= "draft";
   return { planId: r.id as string, songId: (r.song_id as string | null) ?? undefined, song: { artist: r.artist as string, title: r.title as string }, createdAt: r.created_at, ...data, offerAccepted: !!r.offer_id, deal: (r.deal as Deal | null) ?? undefined };
 }

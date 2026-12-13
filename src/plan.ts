@@ -9,7 +9,6 @@ const client = new Anthropic();
 const MODEL = "claude-opus-5-5";
 
 export const MARKETS = {
-  EN: { name: "English", language: "English (international, US/UK internet slang)", tz: "America/New_York" },
   RO: { name: "Romanian", language: "Romanian", tz: "Europe/Bucharest" },
 } as const;
 export type MarketCode = keyof typeof MARKETS;
