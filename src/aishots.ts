@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { fal } from "@fal-ai/client";
+import { config as higgsfieldConfig, higgsfield } from "@higgsfield/client/v2";
 import { z } from "zod";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -14,7 +15,10 @@ import { cachedClipFile, localizeFootage } from "./footage.js";
 export const MODEL_ID = "fal-ai/veo3.1/fast";
 export const SHOT_SECONDS = 4; // cuts last 1-2 s, so 4 s shots are enough (Veo allows 4/6/8)
 export const MIN_AI_SHOTS = 4;
-export const aiShotsConfigured = () => !!process.env.FAL_KEY?.trim();
+// Higgsfield (Seedance 2.5) makes the shots when HF_CREDENTIALS=key-id:key-secret is set; fal (Veo) is the fallback.
+export const HIGGSFIELD_MODEL = "bytedance/seedance-2.5/text-to-video";
+const higgsfieldConfigured = () => !!process.env.HF_CREDENTIALS?.includes(":");
+export const aiShotsConfigured = () => !!process.env.FAL_KEY?.trim() || higgsfieldConfigured();
 
 export type AiShot = { src: string; duration: number; line?: string; prompt: string };
 export type AiShotsState = { state: "running" | "done" | "failed"; done: number; total: number; error?: string; startedAt: string };
@@ -59,8 +63,31 @@ export function shotPrompt(shot: z.infer<typeof Plan>["shots"][number], world: s
 }
 const NEGATIVE = "letterbox, black bars, borders, text, captions, subtitles, logos, watermark, famous person, celebrity, face looking at camera, distorted hands, extra limbs, blurry, low quality, cartoon";
 
-// One Veo text-to-video clip, saved locally and checked to be a complete vertical HD video.
+// One text-to-video clip (Higgsfield first, then fal), saved locally and checked to be a complete vertical HD video.
 export async function generateClip(p: string) {
+  if (higgsfieldConfigured()) {
+    try { return await higgsfieldClip(p); }
+    catch (err) {
+      console.warn("higgsfield shot failed:", (err as Error).message);
+      if (!process.env.FAL_KEY?.trim()) throw err;
+    }
+  }
+  return falClip(p);
+}
+
+let higgsfieldReady = false;
+async function higgsfieldClip(p: string) {
+  if (!higgsfieldReady) { higgsfieldConfig({ credentials: process.env.HF_CREDENTIALS! }); higgsfieldReady = true; }
+  const res = await higgsfield.subscribe(HIGGSFIELD_MODEL, {
+    input: { prompt: p, duration: 5, resolution: "720p", aspect_ratio: "9:16", output_format: "mp4", generate_audio: false },
+    withPolling: true,
+  });
+  if (res.status !== "completed" || !res.video?.url) throw new Error(`${res.status === "nsfw" ? "blocked by moderation" : res.status} (request ${res.request_id})`);
+  const [local] = await localizeFootage([{ src: res.video.url }]);
+  return { src: local.src, duration: await checkAiShot(local.src) };
+}
+
+async function falClip(p: string) {
   const r = await fal.subscribe(MODEL_ID, { input: { prompt: p, negative_prompt: NEGATIVE, aspect_ratio: "9:16", duration: `${SHOT_SECONDS}s`, resolution: "720p", generate_audio: false } });
   const url = (r.data as { video?: { url?: string } }).video?.url;
   if (!url) throw new Error("no video returned");

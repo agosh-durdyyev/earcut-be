@@ -624,7 +624,7 @@ app.post("/songs/:id/ai-shots", async (c) => {
   const [accepted] = await db()`select 1 from plans p join offers o on o.plan_id = p.id and o.accepted_by = p.owner_id
     where p.song_id = ${song.songId} and p.owner_id = ${user.sub} and o.status = 'accepted' limit 1`;
   if (!accepted) throw new OfferRequired();
-  if (!aiShotsConfigured()) return c.json({ error: "AI video isn't connected yet (FAL_KEY missing on the server)." }, 503);
+  if (!aiShotsConfigured()) return c.json({ error: "AI video isn't connected yet (HF_CREDENTIALS or FAL_KEY missing on the server)." }, 503);
   const body = (await c.req.json().catch(() => ({}))) as { count?: number; notes?: string; grade?: string };
   const kit = song.artist ? await findBrandKit(user.sub, song.artist) : null;
   const started = await startAiShots(user.sub, { songId: song.songId, title: song.title ?? "Untitled", artist: song.artist ?? "", lyrics: song.lyrics },
